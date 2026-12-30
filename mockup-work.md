@@ -63,6 +63,7 @@ account and every link here is updated.
 | 39 | Crew leveling: officers who gain experience, are promoted for skill points spent on a station skill tree (by hand or auto level), and are traded and hired for prestige (owner, 2026-11-12: "ensigns provide no bonus but gain xp overtime, and can be traded for prestige so you can get more experienced crew, or just level up your crew member", "need crew skill tree", "skill tree, each level gets a skill point, the player can auto level officers or pick paths on the tree to go down and specialize") | Approved for implementation (2026-11-13, owner: "taller where the nodes branch out please, lets do branches, implement that", "implement the tree in the game"; in the game the same day: the port's Crew tab, `PortPanel.Crew.cs`). v5: Branches only, taller where it fans out; Lanes dropped (survey CL10). (v4: Branches grows down from its three roots, its lanes closer; Constellation and Radial dropped; owner: "branches are good, lanes are good, branches should be vertiacally inverted, starting from the top with the 3, squish them so theres not so much space between columns". 2026-11-12, v3: one skill tree a station with crossovers and two-prerequisite skills, drawn four ways (Branches, Constellation, Radial, Lanes), drawn skill icons and tooltips; owner: "it doesnt have to be like an actual pyramid... just a skill tree. mockup a few different versions and make it look nice. use art drawing skills to make skill icons, and show tooltips on hover overs". v2: a pyramid of skills with crossovers and two-prerequisite skills, ten levels; owner: "I wish crew leveling was kind of like a pyramid tree or something where some nodes can cross over, and some nodes have 2 or more prereqs". v1) | `crew-leveling` | `docs/mockups/crew-leveling.html` | https://claude.ai/artifact/KSPiMkxRQPkG2K1WnAr9zk |
 
 | 40 | Nebula shells: the plumes and their top and bottom decks as low-poly see-through shells, built once at load (owner, 2026-11-12: "for the nebulas, can you generate some sort of cube marched geometry with transparency?", "the top and bottom decks of clouds need to be lowpoly generated too") | **Approved for implementation** (2026-11-12, owner in conversation: "Nebula shells. The cube marched, generate once static mesh"; in the game as the low-spec mode's nebula on `claude/pi-perf`, PR #84). Drafted (2026-11-12, v1) | `nebula-shells` | `docs/mockups/nebula-shells.html` | https://claude.ai/artifact/6AiSU9cr1bCpEuNfswrGHE |
+| 41 | Warped nebula: a nebula marched once in Blender from all round, then perspective-warped to the camera by a shader (owner, 2026-12-30: "what if we raymarched, baked a nebula in blender by moving the camera around, and then using a shader to perspective warp it") | Drafted (2026-12-30, v3) | none yet (artifact only, as asked) | `docs/mockups/nebula-warp.html` | https://claude.ai/artifact/4yzHGpdDqpacLJBijWDyjn |
 New mockups are added at the bottom with the owner's words, never renumbered.
 
 ---
@@ -1218,3 +1219,16 @@ about phone", "I dont really need this stuff to work on a phone", "three js mock
   static mesh"). In the game as the low-spec mode's nebula (`claude/pi-perf`, PR #84).
 - **Questions:** NS1-NS4 in the change's design (not yet on the survey).
 
+## 41. Warped nebula
+
+- **Owner:** "I've got an idea for a shader for a nebula, what if we raymarched, baked a nebula in blender by moving the
+  camera around, and then using a shader to perspective warp it", "im just looking for an artifact" (2026-12-30).
+- **Page:** `docs/mockups/nebula-warp.html` with its files in `docs/mockups/nebula-warp/`, https://claude.ai/artifact/4yzHGpdDqpacLJBijWDyjn.
+- **Change:** none yet; one is needed before game code.
+- **Shows:** the cloud drawn from three baked views per pixel, a ship flying through it, a wipe against a live ray march or
+  flat cards, 9, 38 or 146 baked directions, the measured error against Blender, and a live graph of
+  each method's draw time on the viewer's own device (owner, 2026-12-30: "can you show a realtime performance graph?"),
+  and a depth test: prisms, balls and sheets placed in the gas, with the cover along each by the warp and by the live
+  march (owner, 2026-12-30: "make another panel that lets you place objects insde to test for depth, like a long prism").
+  Desktop and phone.
+- **Stage:** Drafted.

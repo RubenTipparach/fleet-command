@@ -25,7 +25,7 @@ const browser = await chromium.launch({ args: ['--use-gl=angle', '--use-angle=sw
 let total = 0;
 for (const [sizeName, viewport] of SIZES) {
   const page = await browser.newPage({ viewport });
-  await page.goto('file://' + path.resolve(target), { timeout: 240000 });
+  await page.goto(/^https?:/.test(target) ? target : 'file://' + path.resolve(target), { timeout: 240000 });
   // A page without MOCKUP_READY (a guide, the survey, the tracker) is checked once, as it loads.
   const ready = await page.waitForFunction(() => window.MOCKUP_READY, null, { timeout: 15000 }).then(() => true, () => false);
   if (!ready) await page.waitForTimeout(3000);

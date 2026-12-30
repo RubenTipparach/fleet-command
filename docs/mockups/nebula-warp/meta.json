@@ -1,0 +1,13 @@
+{
+ "views": 13,
+ "directions": 146,
+ "tile_px": 314,
+ "half": 0.92,
+ "color_max": 0.5,
+ "spread_max": 0.25,
+ "volume": 160,
+ "slices_x": 16,
+ "light_max": 1.4152978658676147,
+ "density_max": 1.599609375,
+ "extinction": 13.0
+}
