@@ -1,0 +1,463 @@
+<!doctype html>
+<!--
+  Warped nebula (mockup 41): a nebula ray-marched once in Blender from every direction round it, then drawn in the page
+  by warping three of those baked views per pixel into the camera's perspective. No marching at run time.
+
+  Files beside it, docs/mockups/nebula-warp/ (fetched, so open it over a web server, not from disk):
+    color, alpha, height, spread .webp  the baked views (tools/space/nebula_warp_bake.py, nebula_warp_atlas.py)
+    volume, volume_density .webp        the same cloud in slices, for the live ray march it is compared with
+    ship.json                           the Petrel, from assets/ships/concord/petrel_level.glb
+    meta.json, results.json             scales; the measured errors (tools/mockups/nebula_warp_measure.mjs)
+  World units: 1 = 500 m, so the cloud is about 900 m across and the Petrel, 94 m, is at true scale.
+
+  Contract with tools/mockups/shoot.mjs: window.MOCKUP_SHOTS, window.MOCKUP_READY, window.MOCKUP_SCENE.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Warped nebula</title>
+<meta name="claude:search" content="Interactive 3D demo of a nebula shader: a gas cloud ray-marched once in Blender from directions all round it, then drawn by perspective-warping three baked views per pixel using their depth. Orbit it, fly a starship through it, wipe between the warp, a live ray march and flat cards, change how many views were baked, and time each on your own device. Also known as a depth impostor, octahedral impostor or light field nebula.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Saira:wght@400;500;600&display=swap">
+<style>
+  :root { --bg: #070b0e; --panel: #0e161b; --line: #25363f; --ink: #e6eef0; --dim: #9db0b6; --teal: #62d3d8; --rose: #ff6f66; }
+  * { box-sizing: border-box; min-width: 0; }
+  body { margin: 0; color-scheme: dark; background: var(--bg); color: var(--ink); font: 16px/1.55 Saira, "Segoe UI", system-ui, sans-serif; overflow-x: clip; }
+  a { color: var(--teal); }
+  h1, h2, h3 { font-weight: 600; line-height: 1.1; margin: 0; text-wrap: balance; }
+  h1 { font-size: 30px; } h2 { font-size: 32px; } h3 { font-size: 19px; }
+  p { margin: 0; }
+  .viewer { display: grid; grid-template-columns: minmax(0, 1fr) 320px; height: min(92svh, 1100px); min-height: 640px; }
+  .stage { position: relative; overflow: hidden; background: #020405; cursor: grab; }
+  .stage:active { cursor: grabbing; }
+  .stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
+  .wipe { position: absolute; top: 0; bottom: 0; width: 44px; margin-left: -22px; cursor: ew-resize; touch-action: none; background: none; border: 0; padding: 0; }
+  .wipe::before { content: ""; position: absolute; left: 21px; top: 0; bottom: 0; width: 2px; background: #fff; }
+  .wipe::after { content: ""; position: absolute; left: 6px; top: calc(50% - 16px); width: 32px; height: 32px; border-radius: 50%; background: #fff; }
+  .tag { position: absolute; bottom: 12px; padding: 4px 10px; background: rgb(4 8 10 / .78); font-size: 14px; white-space: nowrap; pointer-events: none; }
+  #tagL { left: 12px; } #tagR { right: 12px; }
+  .load { position: absolute; inset: 0; display: grid; place-content: center; text-align: center; padding: 24px; background: #020405; }
+  aside { background: var(--panel); padding: 18px 20px; overflow-y: auto; display: grid; gap: 14px; align-content: start; }
+  aside p { font-size: 14px; line-height: 1.45; color: var(--dim); }
+  fieldset { border: 0; margin: 0; padding: 0; }
+  legend, .lab { font-size: 14px; color: var(--dim); padding: 0; margin-bottom: 5px; }
+  .seg { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 1px; background: var(--line); border: 1px solid var(--line); }
+  .seg.wrap { grid-auto-flow: row; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  button { font: 500 14px/1.2 Saira, "Segoe UI", system-ui, sans-serif; color: var(--ink); background: var(--bg); border: 0; min-height: 44px; padding: 4px 6px; cursor: pointer; }
+  button:hover { background: #15222a; }
+  button[aria-pressed=true] { background: var(--teal); color: #041113; }
+  :focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+  #three { width: 100%; display: block; background: #020405; }
+  .band { padding: clamp(36px, 5vw, 68px) max(5vw, 16px); }
+  .in { max-width: 1240px; margin: 0 auto; display: grid; gap: 28px; }
+  .steps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 28px; }
+  .steps canvas { width: 100%; aspect-ratio: 1; background: #020405; display: block; margin-bottom: 12px; }
+  .steps p, .cols p, .cols li, .lead { color: var(--dim); } .lead { max-width: 68ch; }
+  .steps h3 { margin-bottom: 6px; }
+  .shade { background: var(--panel); }
+  .cols { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 40px; align-items: start; }
+  .cols > div { display: grid; gap: 14px; }
+  .bar { display: grid; grid-template-columns: 128px minmax(0, 1fr) 84px; gap: 12px; align-items: center; font-size: 15px; min-height: 30px; }
+  .bar i { display: block; height: 16px; background: var(--rose); } .bar i.w { background: var(--teal); }
+  .bar b { white-space: nowrap; font-weight: 500; text-align: right; font-variant-numeric: tabular-nums; }
+  ul { margin: 0; padding-left: 20px; display: grid; gap: 8px; }
+  .go { background: var(--rose); color: #1b0504; padding: 10px 18px; justify-self: start; } .go:hover { background: #ff8b83; } .go:disabled { opacity: .6; }
+  @media (max-width: 860px) {
+    .viewer { display: block; height: auto; min-height: 0; } .stage { height: 62svh; min-height: 340px; }
+    .steps, .cols { grid-template-columns: minmax(0, 1fr); } .steps canvas { max-width: 420px; }
+    h2 { font-size: 27px; }
+  }
+</style>
+</head>
+<body>
+<section class="viewer">
+  <div class="stage" id="stage">
+    <div class="wipe" id="wipe" role="slider" tabindex="0" aria-label="Wipe between the two pictures" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50" hidden></div>
+    <div class="tag" id="tagL">Warped bake</div><div class="tag" id="tagR" hidden></div>
+    <div class="load" id="load"><strong>Loading the baked views</strong><span id="loadn">0%</span></div>
+  </div>
+  <aside>
+    <div><h1>Warped nebula</h1></div>
+    <p>Marched once in Blender, then warped to fit your camera. Drag to orbit, scroll or pinch to come closer.</p>
+    <fieldset><legend>Camera</legend><div class="seg wrap" id="views"></div></fieldset>
+    <fieldset><legend>Compare the warp with</legend><div class="seg" id="against"></div></fieldset>
+    <fieldset><legend>Directions baked</legend><div class="seg" id="count"></div></fieldset>
+    <fieldset><legend>Show</legend><div class="seg" id="show"></div></fieldset>
+    <div><div class="lab">The three baked views at the centre of the screen</div><canvas id="three" width="560" height="216"></canvas></div>
+    <p><a href="https://claude.ai/artifact/8VqA9YjhCrgoiY2CGR1Qxu" target="_blank" rel="noopener">All Fleet Command mockups (the tracker)</a></p>
+  </aside>
+</section>
+
+<section class="band"><div class="in">
+  <h2>Each pixel borrows from three baked views</h2>
+  <div class="steps">
+    <div><canvas id="s1" width="520" height="520"></canvas><h3>Bake it from all round</h3>
+      <p>Blender's camera moves over a sphere of directions, <span class="dirs"></span> in all, and marches the full cloud at each. The lens is parallel, so every picture holds exactly one ray direction.</p></div>
+    <div><canvas id="s2" width="520" height="520"></canvas><h3>Keep the depth</h3>
+      <p>A second pass stores how near the glowing gas sits (bright is near) and how deep it spreads. Gas has no surface, so this is the average, weighted by the light that gets out.</p></div>
+    <div><canvas id="s3" width="520" height="520"></canvas><h3>Warp and blend</h3>
+      <p>The shader finds the three baked directions closest to each pixel's own ray, slides each picture along that ray until the depth agrees, and blends them. The colours here show which view each part came from.</p></div>
+  </div>
+</div></section>
+
+<section class="band shade"><div class="in cols">
+  <div><h2>How close it gets to Blender</h2>
+    <p>Root mean square error, in percent of full brightness, against four Blender frames from cameras that were never baked. Lower is better.</p>
+    <div id="errs"></div></div>
+  <div><h2>What it costs on your device</h2>
+    <p>Times each method on the cloud from where the camera is now, at 1280 x 720. The warp reads 12 texels a pixel; the live march reads up to 160.</p>
+    <button class="go" id="bench">Time all three</button>
+    <div id="times" aria-live="polite"></div></div>
+</div></section>
+
+<section class="band"><div class="in cols">
+  <div><h2>Where it holds up</h2><ul>
+    <li>Any camera outside the cloud, near or far. The perspective is made per pixel, so coming closer changes the view properly instead of enlarging a picture.</li>
+    <li>Ships inside the gas. The stored depth and spread say how much of the cloud lies in front of a hull, so it fades in and out.</li>
+    <li>A cloud of any complexity costs the same, because Blender did the marching.</li></ul></div>
+  <div><h2>Where it breaks</h2><ul>
+    <li>A camera inside the cloud. The views were taken from outside, so the near gas hides what you should see. Press Inside and compare it with the live march. A second bake looking outward from the middle would be needed.</li>
+    <li>Moving gas or changing light. Both are fixed at bake time.</li>
+    <li>Memory: about <span id="mem"></span> uncompressed for this cloud, roughly a quarter of that with GPU texture compression.</li>
+    <li>Fine wisps soften between views, most of all with few directions baked.</li></ul></div>
+</div></section>
+
+<script src="https://cdn.jsdelivr.net/npm/three@0.147.0/build/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.147.0/examples/js/controls/OrbitControls.js"></script>
+<script>
+(async function () {
+const $ = (id) => document.getElementById(id), DIR = 'nebula-warp/';
+const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const state = { view: 'drift', against: 'none', step: 1, ship: true, rig: false, tint: false, wipe: 0.5, drift: !calm };
+const MODE = { warp: 0, flat: 1, march: 2 };
+
+// ---------- shaders ----------
+// octDir and basis mirror oct_dir and basis in tools/space/nebula_warp_bake.py: the views are addressed by them.
+const OCT = `
+const float HALF = 0.92;
+uniform float uN, uStep;
+float sgn(float x) { return x >= 0.0 ? 1.0 : -1.0; }
+vec3 octDir(vec2 g) {
+  vec2 p = g / (uN - 1.0) * 2.0 - 1.0; float y = 1.0 - abs(p.x) - abs(p.y);
+  if (y < 0.0) p = vec2((1.0 - abs(p.y)) * sgn(p.x), (1.0 - abs(p.x)) * sgn(p.y));
+  return normalize(vec3(p.x, y, p.y));
+}
+vec2 octGrid(vec3 v) {
+  v /= abs(v.x) + abs(v.y) + abs(v.z); vec2 p = v.xz;
+  if (v.y < 0.0) p = vec2((1.0 - abs(v.z)) * sgn(v.x), (1.0 - abs(v.x)) * sgn(v.z));
+  return (p * 0.5 + 0.5) * (uN - 1.0);
+}
+void basis(vec3 v, out vec3 r, out vec3 u) {
+  r = normalize(cross(abs(v.y) > 0.999 ? vec3(0, 0, 1) : vec3(0, 1, 0), v)); u = cross(v, r);
+}`;
+const GAS = `
+precision highp float; precision highp sampler3D;
+uniform sampler2D uColor, uHeight, uScene, uDepth; uniform sampler3D uVolume;
+uniform vec3 uEye, uRight, uUp, uFwd; uniform vec2 uTan, uSize, uNearFar;
+uniform float uTilePx, uColorMax, uSpreadMax, uLightMax, uDensityMax, uExt, uSplit, uTint, uSolo;
+uniform int uLeft, uRightMode;
+in vec2 vUv; out vec4 frag;
+${OCT}
+// One baked view warped to this pixel's ray. Moves the point P along the ray until its height toward the baked
+// camera equals the height stored there, then reads the light at P.
+vec4 oneView(vec2 g, vec3 ro, vec3 rd, float tEnd, bool warp) {
+  vec3 V = octDir(g), R, U; basis(V, R, U);
+  float slope = dot(rd, V), h = 0.0, inset = 0.5 / uTilePx; vec3 P; vec2 uv, hs = vec2(0.5, 0.0);
+  for (int i = 0; i < 3; i++) {
+    P = ro + rd * (h - dot(ro, V)) / slope;
+    uv = vec2(dot(P, R), -dot(P, U)) / (2.0 * HALF) + 0.5;
+    if (!warp && i == 0) { hs = textureLod(uHeight, (g + clamp(uv, inset, 1.0 - inset)) / uN, 0.0).rg; break; }
+    hs = textureLod(uHeight, (g + clamp(uv, 2.0 * inset, 1.0 - 2.0 * inset)) / uN, 0.0).rg;
+    if (i < 2) h = hs.r * 2.0 - 1.0;
+  }
+  if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) return vec4(0.0);
+  vec4 c = textureLod(uColor, (g + clamp(uv, inset, 1.0 - inset)) / uN, 0.0);
+  c.rgb *= c.rgb * uColorMax;
+  // The share of this gas between the eye and whatever solid thing the ray meets, from the mean height and spread:
+  // a logistic curve, fitted to the cloud (it misses the true cover by 0.07 on average).
+  float mean = hs.r * 2.0 - 1.0, k = 1.7 / max(hs.g * uSpreadMax * 2.0, 0.03);
+  float past = 1.0 / (1.0 + exp(-k * (mean - dot(ro + rd * tEnd, V))));
+  float behind = 1.0 / (1.0 + exp(-k * (mean - dot(ro, V))));
+  return c * clamp(past - behind, 0.0, 1.0);
+}
+vec3 hue(float i) { i = mod(i, 3.0); return i < 0.5 ? vec3(1.0, 0.35, 0.30) : i < 1.5 ? vec3(0.25, 0.9, 0.95) : vec3(1.0, 0.8, 0.25); }
+vec4 baked(vec3 ro, vec3 rd, float tEnd, bool warp, out vec3 tint) {
+  vec2 g = octGrid(-rd) / uStep, cell = min(floor(g), (uN - 1.0) / uStep - 1.0), f = g - cell;
+  vec2 mid = f.x > f.y ? vec2(1, 0) : vec2(0, 1);
+  vec3 w = vec3(1.0 - max(f.x, f.y), abs(f.x - f.y), min(f.x, f.y));
+  vec4 a = oneView(cell * uStep, ro, rd, tEnd, warp), b = oneView((cell + mid) * uStep, ro, rd, tEnd, warp), c = oneView((cell + 1.0) * uStep, ro, rd, tEnd, warp);
+  float q = cell.x + cell.y;                                  // three colours, so no two neighbouring views share one
+  tint = w.x * hue(q) + w.y * hue(q + 1.0) + w.z * hue(q + 2.0);
+  return a * w.x + b * w.y + c * w.z;
+}
+vec4 march(vec3 ro, vec3 rd, float t0, float t1) {
+  const int STEPS = 160; float dt = 2.0 * HALF / float(STEPS);
+  float t = t0 + dt * fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))), T = 1.0; vec3 L = vec3(0.0);
+  for (int i = 0; i < STEPS; i++) {
+    if (t > t1 || T < 0.004) break;
+    vec4 s = textureLod(uVolume, (ro + rd * t) * 0.5 + 0.5, 0.0); s *= s;
+    float o = 1.0 - exp(-s.a * uDensityMax * uExt * dt);
+    L += T * o * s.rgb * uLightMax; T *= 1.0 - o; t += dt;
+  }
+  return vec4(L, 1.0 - T);
+}
+void main() {
+  vec2 ndc = vUv * 2.0 - 1.0;
+  vec3 rd = normalize(uFwd + uRight * ndc.x * uTan.x + uUp * ndc.y * uTan.y), ro = uEye;
+  vec3 back = vec3(0.0); float tEnd = 1e4;
+  if (uSolo < 0.5) {
+    back = texture(uScene, vUv).rgb; float z = texture(uDepth, vUv).r;
+    if (z < 1.0) tEnd = uNearFar.x * uNearFar.y / (uNearFar.y - z * (uNearFar.y - uNearFar.x)) / dot(rd, uFwd);
+  }
+  float b = dot(ro, rd), c = dot(ro, ro) - HALF * HALF, d = b * b - c; vec4 gas = vec4(0.0);
+  bool left = gl_FragCoord.x < uSplit * uSize.x; int mode = left ? uLeft : uRightMode;
+  if (d > 0.0) {
+    d = sqrt(d); float t0 = max(-b - d, 0.0), t1 = min(-b + d, tEnd);
+    if (t1 > t0) {
+      if (mode == 2) gas = march(ro, rd, t0, t1);
+      else { vec3 tint; gas = baked(ro, rd, tEnd, mode == 0, tint); if (uTint > 0.5) gas.rgb = tint * dot(gas.rgb, vec3(0.6, 0.9, 0.6)); }
+    }
+  }
+  if (uSolo > 1.5) { frag = gas; return; }
+  // The grade: also in tools/mockups/nebula_warp_error.py, which measures what the player sees.
+  vec3 col = back * (1.0 - gas.a) + gas.rgb;
+  col = max(mix(vec3(dot(col, vec3(0.2126, 0.7152, 0.0722))), col, 1.55), 0.0) * 1.25;
+  col = pow(clamp(col * (2.51 * col + 0.03) / (col * (2.43 * col + 0.59) + 0.14), 0.0, 1.0), vec3(1.12 / 2.2));
+  col += (fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) - 0.5) / 255.0;
+  frag = vec4(col, 1.0);
+}`;
+const FULL = `in vec3 position; out vec2 vUv; void main() { vUv = position.xy * 0.5 + 0.5; gl_Position = vec4(position.xy, 0.0, 1.0); }`;
+
+// ---------- loading ----------
+let got = 0; const WANT = 8;
+const tick = (x) => { $('loadn').textContent = Math.round(++got / WANT * 100) + '%'; return x; };
+const json = (f) => fetch(DIR + f).then((r) => { if (!r.ok) throw new Error(f + ' ' + r.status); return r.json(); });
+const image = (f) => new Promise((ok, no) => { const i = new Image(); i.onload = () => ok(tick(i)); i.onerror = () => no(new Error(f)); i.src = DIR + f; });
+let M, RES, SHIP, img;
+try {
+  const files = ['color', 'alpha', 'height', 'spread', 'volume', 'volume_density'];
+  const all = await Promise.all([json('meta.json').then(tick), json('ship.json').then(tick), json('results.json').catch(() => null), ...files.map((f) => image(f + '.webp'))]);
+  [M, SHIP, RES] = all; img = Object.fromEntries(files.map((f, i) => [f, all[i + 3]]));
+} catch (e) { $('load').textContent = 'The baked views did not load (' + e.message + '). Reload the page to try again.'; return; }
+
+const renderer = new THREE.WebGLRenderer({ antialias: false, preserveDrawingBuffer: true, powerPreference: 'high-performance' });
+if (!renderer.capabilities.isWebGL2) { $('load').textContent = 'This demo needs WebGL 2, which this browser does not offer.'; return; }
+const gl = renderer.getContext();
+renderer.autoClear = false; renderer.outputEncoding = THREE.LinearEncoding;
+$('stage').prepend(renderer.domElement);
+
+const tri = new THREE.BufferGeometry(); tri.setAttribute('position', new THREE.BufferAttribute(new Float32Array([-1, -1, 0, 3, -1, 0, -1, 3, 0]), 3));
+const flatCam = new THREE.Camera();
+function pass(fragmentShader, uniforms) {
+  const m = new THREE.RawShaderMaterial({ glslVersion: THREE.GLSL3, vertexShader: 'precision highp float;' + FULL, fragmentShader, uniforms, depthTest: false, depthWrite: false });
+  const s = new THREE.Scene(), q = new THREE.Mesh(tri, m); q.frustumCulled = false; s.add(q);
+  return { m, u: uniforms, draw(target) { renderer.setRenderTarget(target); renderer.render(s, flatCam); } };
+}
+function plain(i) {
+  const t = new THREE.Texture(i); t.flipY = false; t.generateMipmaps = false; t.minFilter = t.magFilter = THREE.LinearFilter; t.needsUpdate = true; return t;
+}
+// Pack four pictures into the two textures the shader reads: light with alpha, height with spread.
+function pack(a, b, swizzle, format) {
+  const ta = plain(a), tb = plain(b);
+  const rt = new THREE.WebGLRenderTarget(a.width, a.height, { format, type: THREE.UnsignedByteType, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, depthBuffer: false, generateMipmaps: false });
+  const p = pass(`precision highp float; uniform sampler2D a, b; in vec2 vUv; out vec4 o; void main() { vec4 A = textureLod(a, vUv, 0.0), B = textureLod(b, vUv, 0.0); o = ${swizzle}; }`, { a: { value: ta }, b: { value: tb } });
+  p.draw(rt); ta.dispose(); tb.dispose(); p.m.dispose(); return rt.texture;
+}
+const N = M.views, texColor = pack(img.color, img.alpha, 'vec4(A.rgb, B.r)', THREE.RGBAFormat), texHeight = pack(img.height, img.spread, 'vec4(A.r, B.r, 0.0, 1.0)', THREE.RGFormat);
+$('mem').textContent = Math.round((img.color.width ** 2 * 4 + img.height.width ** 2 * 2) / 1e6) + ' MB';
+
+function volume() {
+  const n = M.volume, sx = M.slices_x, out = new Uint8Array(n * n * n * 4);
+  const read = (i) => { const c = document.createElement('canvas'); c.width = i.width; c.height = i.height; const x = c.getContext('2d', { willReadFrequently: true }); x.drawImage(i, 0, 0); return x.getImageData(0, 0, i.width, i.height).data; };
+  const a = read(img.volume), b = read(img.volume_density), W = img.volume.width;
+  for (let z = 0, o = 0; z < n; z++) { const X = (z % sx) * n, Y = Math.floor(z / sx) * n;
+    for (let y = 0; y < n; y++) for (let x = 0, s = ((Y + y) * W + X) * 4; x < n; x++, s += 4, o += 4) { out[o] = a[s]; out[o + 1] = a[s + 1]; out[o + 2] = a[s + 2]; out[o + 3] = b[s]; } }
+  const t = new THREE.Data3DTexture(out, n, n, n); t.format = THREE.RGBAFormat; t.minFilter = t.magFilter = THREE.LinearFilter; t.unpackAlignment = 1; t.needsUpdate = true; return t;
+}
+
+// ---------- the solid things: stars, the cluster, the ship, the rig ----------
+const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(45, 1, 0.01, 60);
+const controls = new THREE.OrbitControls(camera, renderer.domElement);
+Object.assign(controls, { enableDamping: true, dampingFactor: 0.08, enablePan: false, minDistance: 0.15, maxDistance: 8, zoomSpeed: 0.7 });
+function mulberry(a) { return () => { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+{ // Stars: seeded, even over the sphere, most of them faint.
+  const r = mulberry(41), n = 5200, p = new Float32Array(n * 3), c = new Float32Array(n * 3);
+  for (let i = 0; i < n; i++) {
+    const y = r() * 2 - 1, a = r() * Math.PI * 2, k = Math.sqrt(1 - y * y), b = 0.035 / Math.pow(r() * 0.985 + 0.015, 0.85), w = r();
+    p.set([Math.cos(a) * k * 50, y * 50, Math.sin(a) * k * 50], i * 3); c.set([b * (0.75 + 0.25 * w), b * 0.88, b * (1.05 - 0.35 * w)], i * 3);
+  }
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(p, 3)); g.setAttribute('color', new THREE.BufferAttribute(c, 3));
+  scene.add(new THREE.Points(g, new THREE.ShaderMaterial({ depthWrite: false, transparent: true, blending: THREE.AdditiveBlending, uniforms: { px: { value: 1 } },
+    vertexShader: 'attribute vec3 color; varying vec3 c; uniform float px; void main() { c = color; gl_PointSize = px * (1.4 + 1.3 * min(c.g, 1.0)); gl_Position = projectionMatrix * viewMatrix * vec4(position + cameraPosition, 1.0); }',
+    fragmentShader: 'varying vec3 c; void main() { float d = length(gl_PointCoord - 0.5) * 2.0; gl_FragColor = vec4(c * max(0.0, 1.0 - d * d), 1.0); }' })));
+}
+const LAMP = new THREE.Vector3(0.16, 0.10, 0.12); // STARS[0] in tools/space/nebula_warp_field.py
+{ // The young cluster that lights the cavity.
+  const r = mulberry(7), at = [];
+  for (let i = 0; i < 14; i++) { const m = new THREE.Mesh(new THREE.SphereGeometry(i ? 0.0010 + 0.0016 * r() ** 2 : 0.0038, 12, 8), new THREE.MeshBasicMaterial({ color: new THREE.Color(3, 4, 5) }));
+    const v = new THREE.Vector3(r() - 0.5, r() - 0.5, r() - 0.5).multiplyScalar(i ? 0.16 : 0); m.position.copy(LAMP).add(v); scene.add(m); }
+}
+const bytes = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0)).buffer;
+const ship = new THREE.Group();
+{
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(new Int16Array(bytes(SHIP.position)), 3, true));
+  g.setAttribute('normal', new THREE.BufferAttribute(new Int8Array(bytes(SHIP.normal)), 3, true));
+  g.setAttribute('tone', new THREE.BufferAttribute(new Uint8Array(bytes(SHIP.color)), 4, true));
+  const ib = bytes(SHIP.index); g.setIndex(new THREE.BufferAttribute(SHIP.vertices < 65536 ? new Uint16Array(ib) : new Uint32Array(ib), 1));
+  const m = new THREE.Mesh(g, new THREE.ShaderMaterial({ side: THREE.DoubleSide, uniforms: { lamp: { value: LAMP } },
+    vertexShader: 'attribute vec4 tone; varying vec4 c; varying vec3 n, w; void main() { c = tone; n = mat3(modelMatrix) * normal; w = (modelMatrix * vec4(position, 1.0)).xyz; gl_Position = projectionMatrix * viewMatrix * vec4(w, 1.0); }',
+    fragmentShader: `uniform vec3 lamp; varying vec4 c; varying vec3 n, w; void main() { vec3 N = normalize(n) * (gl_FrontFacing ? 1.0 : -1.0), L = lamp - w; float r2 = dot(L, L); L /= sqrt(r2);
+      vec3 base = c.rgb * c.rgb, E = max(dot(N, L), 0.0) * vec3(0.35, 0.8, 1.0) * 0.55 / (0.25 + r2) + max(dot(N, normalize(vec3(-0.5, 0.8, 0.45))), 0.0) * vec3(0.55, 0.42, 0.38) * 0.55 + vec3(0.035, 0.03, 0.04);
+      gl_FragColor = vec4(c.a > 0.5 ? base * 2.5 : base * E * 1.6, 1.0); }` }));
+  m.scale.setScalar(SHIP.scale_m / 500); ship.add(m); scene.add(ship);
+}
+// The ship's lap: in through the open mouth of the cavity, out through the wall.
+const lap = new THREE.CatmullRomCurve3([[1.25, 0.32, 0.55], [0.62, 0.16, 0.42], [0.10, 0.02, 0.30], [-0.45, 0.0, 0.42], [-0.95, 0.10, 0.75], [-0.75, 0.25, 1.35], [0.2, 0.35, 1.45], [1.1, 0.4, 1.1]].map((p) => new THREE.Vector3(...p)), true, 'centripetal');
+let shipT = 0.10;
+function placeShip() { const p = lap.getPointAt(shipT % 1), d = lap.getTangentAt(shipT % 1); ship.position.copy(p); ship.lookAt(p.x + d.x * SHIP_BOW, p.y + d.y * SHIP_BOW, p.z + d.z * SHIP_BOW); }
+const SHIP_BOW = SHIP.bow_z;
+
+function octDir(c, r) {
+  let u = c / (N - 1) * 2 - 1, v = r / (N - 1) * 2 - 1; const y = 1 - Math.abs(u) - Math.abs(v), s = (x) => (x >= 0 ? 1 : -1);
+  if (y < 0) [u, v] = [(1 - Math.abs(v)) * s(u), (1 - Math.abs(u)) * s(v)];
+  return new THREE.Vector3(u, y, v).normalize();
+}
+function directions(step) { const seen = new Map(); for (let r = 0; r < N; r += step) for (let c = 0; c < N; c += step) { const d = octDir(c, r), k = [d.x, d.y, d.z].map((x) => (x + 0).toFixed(4).replace('-0.0000', '0.0000')).join(); if (!seen.has(k)) seen.set(k, [c, r, d]); } return [...seen.values()]; }
+// The rig: every baked picture standing where Blender's camera took it. Those facing away are left out, so the cloud shows.
+let rig = null;
+function buildRig() {
+  if (rig) { scene.remove(rig); rig.geometry.dispose(); rig.material.dispose(); }
+  const list = directions(state.step), g = new THREE.InstancedBufferGeometry(), q = new THREE.PlaneGeometry(1, 1);
+  g.index = q.index; g.setAttribute('position', q.attributes.position); g.instanceCount = list.length;
+  g.setAttribute('tile', new THREE.InstancedBufferAttribute(new Float32Array(list.flatMap(([c, r]) => [c, r])), 2));
+  rig = new THREE.Mesh(g, new THREE.ShaderMaterial({ transparent: true, depthWrite: false, side: THREE.DoubleSide, uniforms: { uN: { value: N }, uStep: { value: state.step }, uColor: { value: texColor }, uMax: { value: M.color_max }, size: { value: 0.34 * Math.sqrt(state.step) } },
+    vertexShader: `${OCT} attribute vec2 tile; uniform float size; varying vec2 uv2, e; varying float show; void main() { vec3 V = octDir(tile), R, U; basis(V, R, U); vec3 at = V * 1.75;
+      show = smoothstep(0.35, -0.1, dot(V, normalize(cameraPosition))); e = position.xy; uv2 = (tile + vec2(position.x + 0.5, 0.5 - position.y)) / uN; gl_Position = projectionMatrix * viewMatrix * vec4(at + (R * position.x + U * position.y) * size, 1.0); }`,
+    fragmentShader: `uniform sampler2D uColor; uniform float uMax; varying vec2 uv2, e; varying float show; void main() { if (show < 0.01) discard; vec4 c = texture2D(uColor, uv2); float edge = step(0.485, max(abs(e.x), abs(e.y)));
+      gl_FragColor = vec4(mix(c.rgb * c.rgb * uMax + 0.004, vec3(0.12, 0.45, 0.47), edge), show); }` }));
+  rig.frustumCulled = false; rig.visible = state.rig; scene.add(rig);
+}
+buildRig();
+
+// ---------- the frame ----------
+const target = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, format: THREE.RGBAFormat, samples: 4 });
+target.depthTexture = new THREE.DepthTexture(4, 4, THREE.UnsignedIntType);
+const u = Object.fromEntries(Object.entries({ uColor: texColor, uHeight: texHeight, uVolume: null, uScene: target.texture, uDepth: target.depthTexture, uEye: new THREE.Vector3(), uRight: new THREE.Vector3(), uUp: new THREE.Vector3(), uFwd: new THREE.Vector3(),
+  uTan: new THREE.Vector2(), uSize: new THREE.Vector2(), uNearFar: new THREE.Vector2(), uTilePx: M.tile_px / 2, uColorMax: M.color_max, uSpreadMax: M.spread_max, uLightMax: M.light_max, uDensityMax: M.density_max, uExt: M.extinction,
+  uSplit: 1, uTint: 0, uSolo: 0, uLeft: 0, uRightMode: 0, uN: N, uStep: 1 }).map(([k, value]) => [k, { value }]));
+u.uVolume.value = volume();
+const gas = pass(GAS, u);
+function aim(cam, w, h) {
+  cam.updateMatrixWorld(); const e = cam.matrixWorld.elements;
+  u.uEye.value.setFromMatrixPosition(cam.matrixWorld); u.uRight.value.set(e[0], e[1], e[2]); u.uUp.value.set(e[4], e[5], e[6]); u.uFwd.value.set(-e[8], -e[9], -e[10]);
+  const t = Math.tan(cam.fov * Math.PI / 360); u.uTan.value.set(t * w / h, t); u.uSize.value.set(w, h); u.uNearFar.value.set(cam.near, cam.far);
+}
+function draw() {
+  const w = renderer.domElement.width, h = renderer.domElement.height;
+  ship.visible = state.ship; rig.visible = state.rig; placeShip();
+  renderer.setRenderTarget(target); renderer.setClearColor(0x000000, 1); renderer.clear(); renderer.render(scene, camera);
+  aim(camera, w, h); const two = state.against !== 'none';
+  u.uLeft.value = MODE.warp; u.uRightMode.value = two ? MODE[state.against] : MODE.warp; u.uSplit.value = two ? state.wipe : 1; u.uTint.value = state.tint ? 1 : 0; u.uSolo.value = 0; u.uStep.value = state.step;
+  gas.draw(null);
+}
+function resize() {
+  const s = $('stage'), small = s.clientWidth < 700, pr = Math.min(devicePixelRatio, small ? 1.5 : 2);
+  renderer.setPixelRatio(pr); renderer.setSize(s.clientWidth, s.clientHeight, false);
+  const w = renderer.domElement.width, h = renderer.domElement.height; target.setSize(w, h);
+  camera.aspect = w / h; camera.fov = camera.aspect < 1 ? 58 : 45; camera.updateProjectionMatrix();
+  scene.children.find((c) => c.isPoints).material.uniforms.px.value = pr; place();
+}
+
+// ---------- the cloud alone, for timing and for measuring against Blender ----------
+const eyeCam = new THREE.PerspectiveCamera();
+function alone(cam, mode, step, rt, solo) {
+  aim(cam, rt.width, rt.height); Object.assign(u.uLeft, { value: MODE[mode] }); u.uSplit.value = 1; u.uTint.value = 0; u.uSolo.value = solo; u.uStep.value = step; gas.draw(rt);
+}
+window.NEBULA_CHECK = (eye, at, fov, mode, step) => { // linear premultiplied RGBA, bottom row first
+  const rt = new THREE.WebGLRenderTarget(640, 360, { type: THREE.FloatType, format: THREE.RGBAFormat, depthBuffer: false });
+  eyeCam.fov = fov; eyeCam.position.set(...eye); eyeCam.lookAt(...at); alone(eyeCam, mode, step, rt, 2);
+  const px = new Float32Array(640 * 360 * 4); renderer.readRenderTargetPixels(rt, 0, 0, 640, 360, px); rt.dispose(); renderer.setRenderTarget(null); return px;
+};
+$('bench').onclick = async () => {
+  $('bench').disabled = true; $('bench').textContent = 'Timing'; busy = true;
+  const rt = new THREE.WebGLRenderTarget(1280, 720, { depthBuffer: false }), one = new Uint8Array(4), out = [], wait = () => new Promise((r) => setTimeout(r, 30));
+  eyeCam.fov = 45; eyeCam.position.copy(camera.position); eyeCam.quaternion.copy(camera.quaternion);
+  const sync = () => gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, one);
+  for (const [mode, name] of [['warp', 'Warped bake'], ['flat', 'Flat cards'], ['march', 'Live march']]) {
+    alone(eyeCam, mode, state.step, rt, 1); sync(); await wait();
+    let n = 0, ms = 0;
+    while (ms < 400 && n < 600) { const t = performance.now(); for (let i = 0; i < 4; i++) alone(eyeCam, mode, state.step, rt, 1); sync(); ms += performance.now() - t; n += 4; await wait(); }
+    out.push([name, ms / n, mode]);
+  }
+  rt.dispose(); renderer.setRenderTarget(null); busy = false; $('bench').disabled = false; $('bench').textContent = 'Time it again';
+  $('times').innerHTML = bars(out.map(([n, v, m]) => [n, v, v.toFixed(2) + ' ms', m !== 'march']));
+};
+const bars = (rows) => { const top = Math.max(...rows.map((r) => r[1])); return rows.map(([n, v, t, w]) => `<div class="bar"><span>${n}</span><i class="${w ? 'w' : ''}" style="width:${Math.max(1, v / top * 100)}%"></i><b>${t}</b></div>`).join(''); };
+
+// ---------- controls ----------
+const VIEWS = { drift: ['Drift', [1.75, 0.62, 2.1]], close: ['Close', [0.72, 0.26, 1.12]], behind: ['Behind', [-1.5, 0.55, -1.7]], below: ['Below', [0.5, -1.9, 1.0]], inside: ['Inside', [0.12, 0.02, 0.06]], bake: ['The bake', [2.6, 1.5, 3.6]] };
+let busy = false, touched = false;
+function place() { if (touched) return; const v = new THREE.Vector3(...VIEWS[state.view][1]); if (camera.aspect < 0.9 && state.view !== 'inside') v.multiplyScalar(1.15); camera.position.copy(v); controls.target.set(0, 0, 0); if (state.view === 'inside') controls.target.set(0.02, 0.6, -0.35); controls.update(); }
+const go = (name) => { state.view = name; state.drift = name === 'drift' && !calm; state.rig = name === 'bake'; touched = false; place(); sync(); };
+controls.addEventListener('start', () => { touched = true; state.drift = false; });
+const DIRS = { 4: directions(4).length, 2: directions(2).length, 1: directions(1).length };
+document.querySelectorAll('.dirs').forEach((e) => { e.textContent = DIRS[1]; });
+const SEG = {
+  views: [Object.keys(VIEWS).map((k) => [k, VIEWS[k][0]]), (k) => state.view === k, go],
+  against: [[['none', 'Nothing'], ['march', 'Live march'], ['flat', 'Flat cards']], (k) => state.against === k, (k) => { state.against = k; }],
+  count: [[4, 2, 1].map((s) => [s, String(DIRS[s])]), (k) => state.step === k, (k) => { state.step = k; buildRig(); }],
+  show: [[['ship', 'Ship'], ['tint', 'View mix'], ['rig', 'The bake']], (k) => state[k], (k) => { state[k] = !state[k]; }],
+};
+for (const [id, [items, , act]] of Object.entries(SEG)) for (const [k, name] of items) { const b = document.createElement('button'); b.type = 'button'; b.textContent = name; b.dataset.k = k; b.onclick = () => { act(k); sync(); }; $(id).append(b); }
+function sync() {
+  for (const [id, [items, on]] of Object.entries(SEG)) items.forEach(([k], i) => $(id).children[i].setAttribute('aria-pressed', !!on(k)));
+  const two = state.against !== 'none'; $('wipe').hidden = $('tagR').hidden = !two; $('tagR').textContent = state.against === 'march' ? 'Live ray march' : 'Flat cards, no warp';
+  $('wipe').style.left = state.wipe * 100 + '%'; $('wipe').setAttribute('aria-valuenow', Math.round(state.wipe * 100));
+}
+const setWipe = (x) => { state.wipe = Math.min(0.97, Math.max(0.03, x)); sync(); };
+$('wipe').onpointerdown = (e) => { $('wipe').setPointerCapture(e.pointerId); e.preventDefault(); };
+$('wipe').onpointermove = (e) => { if ($('wipe').hasPointerCapture(e.pointerId)) { const r = $('stage').getBoundingClientRect(); setWipe((e.clientX - r.left) / r.width); } };
+$('wipe').onkeydown = (e) => { const d = { ArrowLeft: -0.03, ArrowRight: 0.03 }[e.key]; if (d) { setWipe(state.wipe + d); e.preventDefault(); } };
+
+// ---------- pictures of the baked views ----------
+const tile = (x, i, c, r, X, Y, S) => { const t = i.width / N; x.drawImage(i, c * t, r * t, t, t, X, Y, S, S); };
+function drawThree() {
+  const x = $('three').getContext('2d'), f = u.uFwd.value, s = state.step, v = [-f.x, -f.y, -f.z], l = Math.abs(v[0]) + Math.abs(v[1]) + Math.abs(v[2]), sg = (a) => (a >= 0 ? 1 : -1);
+  let p = [v[0] / l, v[2] / l]; if (v[1] < 0) p = [(1 - Math.abs(p[1])) * sg(p[0]), (1 - Math.abs(p[0])) * sg(p[1])];
+  const g = p.map((a) => (a * 0.5 + 0.5) * (N - 1) / s), c = g.map((a) => Math.min(Math.floor(a), (N - 1) / s - 1)), q = [g[0] - c[0], g[1] - c[1]], mid = q[0] > q[1] ? [1, 0] : [0, 1];
+  const hue = (i) => ['#ff6f66', '#62d3d8', '#ffd05a'][(c[0] + c[1] + i) % 3];
+  const w = [[0, 0, 1 - Math.max(...q), hue(0)], [...mid, Math.abs(q[0] - q[1]), hue(1)], [1, 1, Math.min(...q), hue(2)]];
+  x.fillStyle = '#020405'; x.fillRect(0, 0, 560, 216); x.font = '500 24px Saira, sans-serif'; x.textAlign = 'center';
+  w.forEach(([a, b, k, col], i) => { tile(x, img.color, (c[0] + a) * s, (c[1] + b) * s, i * 190, 0, 180); x.fillStyle = col; x.fillText(Math.round(k * 100) + '%', i * 190 + 90, 208); });
+}
+function drawSteps() {
+  const a = $('s1').getContext('2d'); for (let r = 0; r < 4; r++) for (let c = 0; c < 4; c++) tile(a, img.color, 3 + c * 2, 3 + r * 2, c * 130, r * 130, 130);
+  const b = $('s2').getContext('2d'); tile(b, img.alpha, 8, 8, 0, 0, 520); b.globalCompositeOperation = 'multiply'; b.filter = 'contrast(1.8)'; tile(b, img.height, 8, 8, 0, 0, 520); b.filter = 'none'; b.globalCompositeOperation = 'source-over';
+  const rt = new THREE.WebGLRenderTarget(520, 520, { depthBuffer: false }), px = new Uint8Array(520 * 520 * 4);
+  eyeCam.fov = 40; eyeCam.position.set(1.5, 0.75, 1.9); eyeCam.lookAt(0, 0, 0); aim(eyeCam, 520, 520); u.uLeft.value = 0; u.uSplit.value = 1; u.uTint.value = 1; u.uSolo.value = 1; u.uStep.value = 2; gas.draw(rt);
+  renderer.readRenderTargetPixels(rt, 0, 0, 520, 520, px); renderer.setRenderTarget(null); rt.dispose();
+  const im = new ImageData(520, 520); for (let y = 0; y < 520; y++) im.data.set(px.subarray((519 - y) * 2080, (520 - y) * 2080), y * 2080); $('s3').getContext('2d').putImageData(im, 0, 0);
+}
+if (RES) $('errs').innerHTML = [4, 2, 1].map((s) => `<h3 style="margin:14px 0 4px">${DIRS[s]} directions</h3>` + ['flat', 'warp'].map((m) => { const e = RES.error_pct[`${m}_${s}`], top = Math.max(...Object.values(RES.error_pct)); return `<div class="bar"><span>${m === 'warp' ? 'Warped' : 'Flat cards'}</span><i class="${m === 'warp' ? 'w' : ''}" style="width:${e / top * 100}%"></i><b>${e.toFixed(1)}%</b></div>`; }).join('')).join('');
+
+new ResizeObserver(resize).observe($('stage')); resize(); drawSteps(); sync(); draw(); drawThree(); $('load').remove();
+let last = performance.now(), tally = 0, seen = true;
+new IntersectionObserver((e) => { seen = e[e.length - 1].isIntersecting; }).observe($('stage'));
+let held = false;
+renderer.setAnimationLoop((now) => {
+  const dt = Math.min(0.05, (now - last) / 1000); last = now; if (busy || !seen || held) return;
+  if (!calm) shipT = (shipT + dt / 60) % 1;
+  if (state.drift) camera.position.applyAxisAngle(new THREE.Vector3(0, 1, 0), dt * 0.10);
+  controls.update(); draw(); if (++tally % 8 === 0) drawThree();
+});
+
+const shot = (view, more = {}, t = 0.10) => () => { Object.assign(state, { against: 'none', step: 1, ship: true, tint: false, wipe: 0.5 }); go(view); Object.assign(state, more, { drift: false }); if (more.step) buildRig(); shipT = t; sync(); held = true; draw(); drawThree(); };
+window.NEBULA_POSE = (view, more, t) => shot(view, more, t)();
+window.MOCKUP_SCENE = scene;
+window.MOCKUP_SHOTS = { front: shot('drift'), close: shot('close', { against: 'march' }, 0.2), behind: shot('behind', { against: 'march' }), few_flat: shot('drift', { against: 'flat', step: 2 }), inside: shot('inside', { against: 'march' }, 0.6), bake: shot('bake'), mix: shot('drift', { tint: true }), ship_in: shot('behind', {}, 0.45) };
+window.MOCKUP_READY = true;
+})();
+</script>
+</body>
+</html>
