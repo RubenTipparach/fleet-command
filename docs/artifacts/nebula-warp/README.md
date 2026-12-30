@@ -26,3 +26,5 @@ The errors on the page: `tools/mockups/nebula_warp_measure.mjs`, then `tools/moc
 ## Versions
 
 - 2026-12-30, cloud session: version 1, version id `1798658385-b8a0`.
+- 2026-12-30, cloud session: version 2, version id `1798660856-f4dd`: a live draw-time graph under the picture (warp, flat
+  cards, live march; the GPU's own clock where the browser gives it), in place of the timing button.

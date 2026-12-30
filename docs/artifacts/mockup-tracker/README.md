@@ -182,3 +182,4 @@
 - Version 188 published 2026-11-13, cloud session, version id `1794580714-7d77`: M39 at v4; the survey at v51.
 - 2026-11-13, cloud session: version 189, version id `1794586912-0392`: M39 at v5, approved for build and implementation (reviews/M39).
 - Version 191 published 2026-12-30, cloud session, version id `1798658409-8eef`: M41 Warped nebula added by a targeted edit onto version 190 (`1794600421-6a32`, M39 at v6), which is live but not yet in this repository's copy.
+- Version 192 published 2026-12-30, cloud session, version id `1798660857-12fc`: M41 at v2, by a targeted edit onto version 191.
