@@ -28,17 +28,28 @@
   h1, h2, h3 { font-weight: 600; line-height: 1.1; margin: 0; text-wrap: balance; }
   h1 { font-size: 30px; } h2 { font-size: 32px; } h3 { font-size: 19px; }
   p { margin: 0; }
-  .viewer { display: grid; grid-template: minmax(0, 1fr) auto / minmax(0, 1fr) 320px; height: min(92svh, 1100px); min-height: 640px; }
+  .viewer { display: grid; grid-template: minmax(0, 1fr) auto / 292px minmax(0, 1fr) 320px; height: min(92svh, 1100px); min-height: 700px; }
   .stage { position: relative; overflow: hidden; background: #020405; cursor: grab; }
   .stage:active { cursor: grabbing; }
   .stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
-  .wipe { position: absolute; top: 0; bottom: 0; width: 44px; margin-left: -22px; cursor: ew-resize; touch-action: none; background: none; border: 0; padding: 0; }
+  .wipe { position: absolute; top: 0; bottom: 0; width: 44px; margin-left: -22px; cursor: ew-resize; touch-action: none; background: none; border: 0; padding: 0; pointer-events: none; }   /* only the knob takes the pointer, so an object behind the line can be dragged */
   .wipe::before { content: ""; position: absolute; left: 21px; top: 0; bottom: 0; width: 2px; background: #fff; }
-  .wipe::after { content: ""; position: absolute; left: 6px; top: calc(50% - 16px); width: 32px; height: 32px; border-radius: 50%; background: #fff; }
+  .wipe::after { content: ""; position: absolute; left: 0; bottom: 52px; width: 44px; height: 44px; border-radius: 50%; background: #fff; border: 6px solid rgb(4 8 10 / .6); background-clip: padding-box; pointer-events: auto; }
   .tag { position: absolute; bottom: 12px; padding: 4px 10px; background: rgb(4 8 10 / .78); font-size: 14px; white-space: nowrap; pointer-events: none; }
   #tagL { left: 12px; } #tagR { right: 12px; }
   .load { position: absolute; inset: 0; display: grid; place-content: center; text-align: center; padding: 24px; background: #020405; }
-  aside { grid-area: 1 / 2 / 3 / 3; }
+  aside { grid-area: 1 / 3 / 3 / 4; }
+  .stage { grid-area: 1 / 2; } .perf { grid-area: 2 / 1 / 3 / 3; }
+  .depth { grid-area: 1 / 1; background: var(--panel); border-right: 1px solid var(--line); padding: 10px 16px; overflow-y: auto; display: grid; gap: 8px; align-content: start; font-size: 14px; color: var(--dim); }
+  .depth header { display: flex; align-items: center; justify-content: space-between; } .depth header button { padding: 4px 14px; border: 1px solid var(--line); }
+  .depth h2 { font-size: 18px; color: var(--ink); } .depth .wrap { background: none; border: 0; gap: 4px; } .depth .wrap button { border: 1px solid var(--line); } .depth button:disabled { opacity: .45; cursor: default; } .depth [hidden] { display: none !important; }
+  #edit { display: grid; gap: 8px; }
+  .slide { display: grid; grid-template-columns: 68px minmax(0, 1fr) 62px; gap: 8px; align-items: center; min-height: 32px; }
+  .slide input { width: 100%; margin: 0; min-height: 32px; accent-color: var(--teal); } .slide output { text-align: right; color: var(--ink); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .cover { display: grid; gap: 4px; } .cover canvas { width: 100%; height: 132px; display: block; touch-action: pan-y; }
+  .cover div { display: flex; flex-wrap: wrap; gap: 2px 14px; white-space: nowrap; } .cover b { color: var(--ink); font-weight: 600; font-variant-numeric: tabular-nums; }
+  .cover i { display: inline-block; width: 12px; height: 3px; vertical-align: 4px; margin-right: 6px; }
+  @media (min-width: 1101px) and (pointer: fine) { .depth button { min-height: 36px; } }
   .perf { background: var(--panel); border-top: 1px solid var(--line); padding: 10px 16px 8px; display: grid; gap: 6px; }
   .perf header { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 20px; font-size: 14px; color: var(--dim); white-space: nowrap; }
   .perf h2 { font-size: 16px; color: var(--ink); } .perf header b { color: var(--ink); font-weight: 600; font-size: 16px; font-variant-numeric: tabular-nums; }
@@ -71,7 +82,8 @@
   .bar i { display: block; height: 16px; border-radius: 0 4px 4px 0; }
   .bar b { white-space: nowrap; font-weight: 500; text-align: right; font-variant-numeric: tabular-nums; }
   ul { margin: 0; padding-left: 20px; display: grid; gap: 8px; }
-  @media (max-width: 860px) {
+  @media (max-width: 1100px) and (orientation: portrait) { .viewer .stage { position: sticky; top: 0; z-index: 2; height: 50svh; } }
+  @media (max-width: 1100px) {
     .viewer { display: block; height: auto; min-height: 0; } .stage { height: 62svh; min-height: 340px; }
     .plot { height: 140px; } .perf header { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 10px; font-size: 13px; } .perf header b { font-size: 15px; } .perf header i { width: 12px; } .perf button { margin: 0; justify-self: end; order: -1; } .perf h2 { order: -2; }
     .steps, .cols { grid-template-columns: minmax(0, 1fr); } .steps canvas { max-width: 420px; }
@@ -86,13 +98,28 @@
     <div class="tag" id="tagL">Warped bake</div><div class="tag" id="tagR" hidden></div>
     <div class="load" id="load"><strong>Loading the baked views</strong><span id="loadn">0%</span></div>
   </div>
+  <div class="depth" id="depth">
+    <header><h2>Depth test</h2><button type="button" id="drop">Remove</button></header>
+    <div class="seg" id="add"></div>
+    <div id="edit">
+      <div class="seg wrap" id="list" role="group" aria-label="Objects in the cloud"></div>
+      <div class="seg" id="tool"></div>
+      <div class="seg" id="lay"></div>
+      <label class="slide">Depth<input type="range" id="far" min="-1.2" max="1.2" step="0.01"><output id="farN"></output></label>
+      <label class="slide"><span id="lenL">Length</span><input type="range" id="len" min="0.1" max="3" step="0.02"><output id="lenN"></output></label>
+      <label class="slide" id="wideRow"><span id="wideL">Width</span><input type="range" id="wide" min="0.02" max="0.5" step="0.01"><output id="wideN"></output></label>
+      <div class="cover"><span id="coverL">Gas in front of it, end to end</span><canvas id="cover" role="img" aria-label="How much of the object the gas hides, from its amber end to its pale end, by the warp and by the live march. The averages are listed below."></canvas>
+        <div><span><i style="background:var(--warp)"></i>Warp <b id="cWarp"></b></span><span><i style="background:var(--march)"></i>Live march <b id="cMarch"></b></span></div></div>
+    </div>
+    <p id="none" hidden>Add an object to see how the gas covers it.</p>
+  </div>
   <div class="perf" id="perf">
     <header id="keys"><h2>Draw time, live</h2><button type="button" id="pause" aria-pressed="false">Pause</button></header>
     <div class="plot"><canvas id="graph" tabindex="0" role="img" aria-label="Milliseconds to draw the cloud over the last 30 seconds, for each method. The current values are listed above it. Left and right arrows read past values."></canvas><div class="tip" id="tip" hidden></div></div>
   </div>
   <aside>
     <div><h1>Warped nebula</h1></div>
-    <p>Marched once in Blender, then warped to fit your camera. Drag to orbit, scroll or pinch to come closer.</p>
+    <p>Marched once in Blender, then warped to fit your camera. Drag to orbit, scroll or pinch to come closer. Drag an object's handles to push it through the gas.</p>
     <fieldset><legend>Camera</legend><div class="seg wrap" id="views"></div></fieldset>
     <fieldset><legend>Compare the warp with</legend><div class="seg" id="against"></div></fieldset>
     <fieldset><legend>Directions baked</legend><div class="seg" id="count"></div></fieldset>
@@ -126,9 +153,10 @@
 <section class="band"><div class="in cols">
   <div><h2>Where it holds up</h2><ul>
     <li>Any camera outside the cloud, near or far. The perspective is made per pixel, so coming closer changes the view properly instead of enlarging a picture.</li>
-    <li>Ships inside the gas. The stored depth and spread say how much of the cloud lies in front of a hull, so it fades in and out.</li>
+    <li>Ships inside the gas. The stored depth and spread say how much of the cloud lies in front of a hull, so it fades in and out. The depth test shows it against the live march.</li>
     <li>A cloud of any complexity costs the same, because Blender did the marching.</li></ul></div>
   <div><h2>Where it breaks</h2><ul>
+    <li>Depth in the hollow middle. Each view stores one average depth and a spread, so it cannot tell a front wall from a back wall, and objects between them are hidden too much or too little. Over 200 random bars the warp's cover was 7 points off the live march on average, and about 21 points or more for the worst tenth.</li>
     <li>A camera inside the cloud. The views were taken from outside, so the near gas hides what you should see. Press Inside and compare it with the live march. A second bake looking outward from the middle would be needed.</li>
     <li>Moving gas or changing light. Both are fixed at bake time.</li>
     <li>Memory: about <span id="mem"></span> uncompressed for this cloud, roughly a quarter of that with GPU texture compression.</li>
@@ -137,12 +165,20 @@
 
 <script src="https://cdn.jsdelivr.net/npm/three@0.147.0/build/three.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/three@0.147.0/examples/js/controls/OrbitControls.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.147.0/examples/js/controls/TransformControls.js"></script>
 <script>
 (async function () {
 const $ = (id) => document.getElementById(id), DIR = 'nebula-warp/';
 const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
-const state = { view: 'drift', against: 'none', step: 1, ship: true, rig: false, tint: false, wipe: 0.5, drift: !calm };
+const state = { view: 'drift', against: 'none', step: 1, ship: true, rig: false, tint: false, wipe: 0.5, drift: !calm, slide: false };
 const MODE = { warp: 0, flat: 1, march: 2 };
+const css = (n) => getComputedStyle(document.documentElement).getPropertyValue('--' + n).trim();
+// A graph's canvas at the screen's own sharpness, cleared, in CSS pixels.
+function fit(c) {
+  const k = Math.min(devicePixelRatio, 2), W = c.clientWidth, H = c.clientHeight, x = c.getContext('2d'); if (!W) return null;
+  if (c.width !== Math.round(W * k) || c.height !== Math.round(H * k)) { c.width = Math.round(W * k); c.height = Math.round(H * k); }
+  x.setTransform(k, 0, 0, k, 0, 0); x.clearRect(0, 0, W, H); x.font = '13px Saira, sans-serif'; x.textBaseline = 'middle'; return { x, W, H };
+}
 
 // ---------- shaders ----------
 // octDir and basis mirror oct_dir and basis in tools/space/nebula_warp_bake.py: the views are addressed by them.
@@ -166,7 +202,7 @@ void basis(vec3 v, out vec3 r, out vec3 u) {
 const GAS = `
 precision highp float; precision highp sampler3D;
 uniform sampler2D uColor, uHeight, uScene, uDepth; uniform sampler3D uVolume;
-uniform vec3 uEye, uRight, uUp, uFwd; uniform vec2 uTan, uSize, uNearFar;
+uniform vec3 uEye, uRight, uUp, uFwd, uA, uB; uniform vec2 uTan, uSize, uNearFar;
 uniform float uTilePx, uColorMax, uSpreadMax, uLightMax, uDensityMax, uExt, uSplit, uTint, uSolo;
 uniform int uLeft, uRightMode;
 in vec2 vUv; out vec4 frag;
@@ -217,13 +253,14 @@ vec4 march(vec3 ro, vec3 rd, float t0, float t1) {
 void main() {
   vec2 ndc = vUv * 2.0 - 1.0;
   vec3 rd = normalize(uFwd + uRight * ndc.x * uTan.x + uUp * ndc.y * uTan.y), ro = uEye;
-  vec3 back = vec3(0.0); float tEnd = 1e4;
+  vec3 back = vec3(0.0); float tEnd = 1e4; bool line = uSolo > 2.5;
+  if (line) { rd = mix(uA, uB, vUv.x) - ro; tEnd = length(rd); rd /= tEnd; }   // the gas in front of points from A to B
   if (uSolo < 0.5) {
     back = texture(uScene, vUv).rgb; float z = texture(uDepth, vUv).r;
     if (z < 1.0) tEnd = uNearFar.x * uNearFar.y / (uNearFar.y - z * (uNearFar.y - uNearFar.x)) / dot(rd, uFwd);
   }
   float b = dot(ro, rd), c = dot(ro, ro) - HALF * HALF, d = b * b - c; vec4 gas = vec4(0.0);
-  bool left = gl_FragCoord.x < uSplit * uSize.x; int mode = left ? uLeft : uRightMode;
+  bool left = line ? gl_FragCoord.y < 1.0 : gl_FragCoord.x < uSplit * uSize.x; int mode = left ? uLeft : uRightMode;
   if (d > 0.0) {
     d = sqrt(d); float t0 = max(-b - d, 0.0), t1 = min(-b + d, tEnd);
     if (t1 > t0) {
@@ -231,6 +268,7 @@ void main() {
       else { vec3 tint; gas = baked(ro, rd, tEnd, mode == 0, tint); if (uTint > 0.5) gas.rgb = tint * dot(gas.rgb, vec3(0.6, 0.9, 0.6)); }
     }
   }
+  if (line) { frag = vec4(gas.a); return; }
   if (uSolo > 1.5) { frag = gas; return; }
   // The grade: also in tools/mockups/nebula_warp_error.py, which measures what the player sees.
   vec3 col = back * (1.0 - gas.a) + gas.rgb;
@@ -353,10 +391,74 @@ function buildRig() {
 }
 buildRig();
 
+// ---------- the depth test: solid things to put in the gas ----------
+// Each is a unit shape scaled to its size, striped every 50 m along its length, with an amber end, so the picture and
+// the graph can be read against each other. The gas shader treats them as it does the ship: by the depth buffer alone.
+const KINDS = {
+  prism: { name: 'Prism', geo: new THREE.BoxGeometry(1, 1, 1), len: 2.4, wide: 0.07, size: (t) => [t.len, t.wide, t.wide], labels: ['Length', 'Width'] },
+  ball: { name: 'Ball', geo: new THREE.SphereGeometry(0.5, 48, 32), len: 0.4, wide: 0, size: (t) => [t.len, t.len, t.len], labels: ['Size'] },
+  sheet: { name: 'Sheet', geo: new THREE.BoxGeometry(1, 1, 1), len: 1.8, wide: 0.5, size: (t) => [t.len, 0.006, t.wide], labels: ['Length', 'Width'] },
+};
+const MOST = 6, things = [], over = new THREE.Scene(), handles = new THREE.TransformControls(camera, renderer.domElement);
+let chosen = null, made = 0;
+handles.setSpace('local'); over.add(handles);
+handles.addEventListener('dragging-changed', (e) => { controls.enabled = !e.value; });
+const metres = (v) => Math.round(v * 500) + ' m';
+function reshape(t) { const s = KINDS[t.kind].size(t); t.mesh.scale.set(...s); t.mesh.material.uniforms.size.value.set(...s); }
+function choose(t) { state.slide = false; chosen = t; if (t) handles.attach(t.mesh); else handles.detach(); }
+function addThing(kind, more = {}) {
+  if (things.length >= MOST) return;
+  const k = KINDS[kind], mesh = new THREE.Mesh(k.geo, new THREE.ShaderMaterial({ uniforms: { size: { value: new THREE.Vector3() } },
+    vertexShader: 'uniform vec3 size; varying vec3 p, n; void main() { p = position * size; n = normalize(mat3(modelMatrix) * (normal / (size * size))); gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+    fragmentShader: `uniform vec3 size; varying vec3 p, n; void main() { float x = p.x + size.x * 0.5, b = mod(floor(x / 0.1 + 0.001), 2.0);
+      vec3 c = x < 0.1 && x < size.x * 0.34 ? vec3(1.0, 0.42, 0.04) : mix(vec3(0.62), vec3(0.13), b);
+      gl_FragColor = vec4(c * (0.62 + 0.38 * dot(normalize(n), normalize(vec3(-0.4, 0.8, 0.45)))), 1.0); }` }));
+  const t = { kind, mesh, name: `${k.name} ${++made}`, len: k.len, wide: k.wide, ...more };
+  scene.add(mesh); mesh.position.set(...(more.at || [0, 0, 0])); reshape(t); things.push(t); choose(t); layThing(more.lay || 'toward'); return t;
+}
+function dropThing(t) { choose(null); scene.remove(t.mesh); t.mesh.material.dispose(); things.splice(things.indexOf(t), 1); choose(things[things.length - 1] || null); }
+// Which way it lies, from where the camera is: x is its length, y the thin side of a sheet.
+function layThing(way) {
+  camera.updateMatrixWorld(); const right = new THREE.Vector3(), up = new THREE.Vector3(), back = new THREE.Vector3(); camera.matrixWorld.extractBasis(right, up, back);
+  const x = way === 'across' ? right : way === 'up' ? up : back.clone().negate().applyAxisAngle(up, 0.5);
+  const y = way === 'across' ? back : way === 'up' ? right.clone().multiplyScalar(0.6).addScaledVector(back, 0.8) : up.clone().applyAxisAngle(x, chosen.kind === 'sheet' ? -0.9 : 0);   // a sheet is never left edge on
+  chosen.mesh.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(x, y, new THREE.Vector3().crossVectors(x, y)));
+}
+const lengthwise = (t) => new THREE.Vector3(1, 0, 0).applyQuaternion(t.mesh.quaternion);
+const away = () => camera.getWorldDirection(new THREE.Vector3());
+
+// The gas in front of points along the chosen object's middle, 0 to 1, by the page's own shader both ways.
+const LINE = 96, lineRt = new THREE.WebGLRenderTarget(LINE, 2, { depthBuffer: false }), linePx = new Uint8Array(LINE * 2 * 4);
+let cover = null, coverAt = 0, coverHover = null;
+function measureCover(cam, a, b) {
+  aim(cam, LINE, 2); u.uA.value.copy(a); u.uB.value.copy(b); u.uLeft.value = MODE.warp; u.uRightMode.value = MODE.march; u.uTint.value = 0; u.uSolo.value = 3; u.uStep.value = state.step; gas.draw(lineRt);
+  renderer.readRenderTargetPixels(lineRt, 0, 0, LINE, 2, linePx); renderer.setRenderTarget(null);
+  const row = (y) => Array.from({ length: LINE }, (_, i) => linePx[(y * LINE + i) * 4] / 255); return { warp: row(0), march: row(1) };
+}
+function showCover() {
+  if (!chosen) return; const half = lengthwise(chosen).multiplyScalar(chosen.len / 2), at = chosen.mesh.position;
+  cover = measureCover(camera, at.clone().sub(half), at.clone().add(half)); drawCover();
+}
+function drawCover() {
+  const f = fit($('cover')); if (!f || !cover) return; const { x, W, H } = f, L = 42, R = W - 6, T = 8, B = H - 28, X = (i) => L + i / (LINE - 1) * (R - L), Y = (v) => B - v * (B - T);
+  x.strokeStyle = css('line'); x.fillStyle = css('dim'); x.lineWidth = 1; x.textAlign = 'right';
+  for (const v of [0, 0.5, 1]) { const y = Math.round(Y(v)) + 0.5; x.beginPath(); x.moveTo(L, y); x.lineTo(R, y); x.stroke(); x.fillText(v * 100 + '%', L - 6, y); }
+  const n = chosen.len / 0.1; for (let i = 0; i < n; i++) { x.fillStyle = i === 0 ? '#ffab33' : i % 2 ? '#5d686c' : '#c9d2d4'; x.fillRect(L + i / n * (R - L), B + 6, Math.min(1, n - i) / n * (R - L), 6); }   // the object's own stripes
+  x.fillStyle = css('dim'); x.textAlign = 'left'; x.fillText('amber end', L, H - 7); x.textAlign = 'right'; x.fillText('pale end', R, H - 7);
+  x.lineWidth = 2; x.lineJoin = x.lineCap = 'round';
+  for (const m of ['march', 'warp']) { x.strokeStyle = css(m); x.beginPath(); cover[m].forEach((v, i) => x[i ? 'lineTo' : 'moveTo'](X(i), Y(v))); x.stroke(); }
+  const i = coverHover == null ? null : Math.round(coverHover * (LINE - 1)), say = (a) => Math.round((i == null ? a.reduce((p, q) => p + q, 0) / LINE : a[i]) * 100) + '%';
+  if (i != null) { x.strokeStyle = css('ink'); x.lineWidth = 1; x.beginPath(); x.moveTo(X(i), T); x.lineTo(X(i), B); x.stroke(); }
+  $('cWarp').textContent = say(cover.warp); $('cMarch').textContent = say(cover.march);
+  $('coverL').textContent = i == null ? 'Gas in front of it, end to end' : `Gas in front, ${metres(coverHover * chosen.len)} from the amber end`;
+}
+$('cover').onpointermove = $('cover').onpointerdown = (e) => { const b = $('cover').getBoundingClientRect(); coverHover = Math.min(1, Math.max(0, (e.clientX - b.left - 42) / (b.width - 48))); drawCover(); };
+$('cover').onpointerleave = () => { coverHover = null; drawCover(); };
+
 // ---------- the frame ----------
 const target = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, format: THREE.RGBAFormat, samples: 4 });
 target.depthTexture = new THREE.DepthTexture(4, 4, THREE.UnsignedIntType);
-const u = Object.fromEntries(Object.entries({ uColor: texColor, uHeight: texHeight, uVolume: null, uScene: target.texture, uDepth: target.depthTexture, uEye: new THREE.Vector3(), uRight: new THREE.Vector3(), uUp: new THREE.Vector3(), uFwd: new THREE.Vector3(),
+const u = Object.fromEntries(Object.entries({ uColor: texColor, uHeight: texHeight, uVolume: null, uScene: target.texture, uDepth: target.depthTexture, uEye: new THREE.Vector3(), uRight: new THREE.Vector3(), uUp: new THREE.Vector3(), uFwd: new THREE.Vector3(), uA: new THREE.Vector3(), uB: new THREE.Vector3(),
   uTan: new THREE.Vector2(), uSize: new THREE.Vector2(), uNearFar: new THREE.Vector2(), uTilePx: M.tile_px / 2, uColorMax: M.color_max, uSpreadMax: M.spread_max, uLightMax: M.light_max, uDensityMax: M.density_max, uExt: M.extinction,
   uSplit: 1, uTint: 0, uSolo: 0, uLeft: 0, uRightMode: 0, uN: N, uStep: 1 }).map(([k, value]) => [k, { value }]));
 u.uVolume.value = volume();
@@ -373,13 +475,14 @@ function draw() {
   aim(camera, w, h); const two = state.against !== 'none';
   u.uLeft.value = MODE.warp; u.uRightMode.value = two ? MODE[state.against] : MODE.warp; u.uSplit.value = two ? state.wipe : 1; u.uTint.value = state.tint ? 1 : 0; u.uSolo.value = 0; u.uStep.value = state.step;
   gas.draw(null);
+  if (handles.object && !state.slide) renderer.render(over, camera);
 }
 function resize() {
   const s = $('stage'), small = s.clientWidth < 700, pr = Math.min(devicePixelRatio, small ? 1.5 : 2);
   renderer.setPixelRatio(pr); renderer.setSize(s.clientWidth, s.clientHeight, false);
   const w = renderer.domElement.width, h = renderer.domElement.height; target.setSize(w, h);
   camera.aspect = w / h; camera.fov = camera.aspect < 1 ? 58 : 45; camera.updateProjectionMatrix();
-  scene.children.find((c) => c.isPoints).material.uniforms.px.value = pr; place();
+  scene.children.find((c) => c.isPoints).material.uniforms.px.value = pr; handles.setSize(s.clientHeight < 420 ? 1.1 : 0.8); place();
 }
 
 // ---------- the cloud alone, for timing and for measuring against Blender ----------
@@ -392,7 +495,6 @@ window.NEBULA_CHECK = (eye, at, fov, mode, step) => { // linear premultiplied RG
   eyeCam.fov = fov; eyeCam.position.set(...eye); eyeCam.lookAt(...at); alone(eyeCam, mode, step, rt, 2);
   const px = new Float32Array(640 * 360 * 4); renderer.readRenderTargetPixels(rt, 0, 0, 640, 360, px); rt.dispose(); renderer.setRenderTarget(null); return px;
 };
-const css = (n) => getComputedStyle(document.documentElement).getPropertyValue('--' + n).trim();
 const bars = (rows) => { const top = Math.max(...rows.map((r) => r[1])); return rows.map(([n, v, t, m]) => `<div class="bar"><span>${n}</span><i style="background:var(--${m});width:${Math.max(1, v / top * 100)}%"></i><b>${t}</b></div>`).join(''); };
 
 // ---------- the live graph ----------
@@ -434,9 +536,7 @@ for (const [m, name] of METHODS) { const e = document.createElement('span'); e.i
 { const e = document.createElement('span'); e.className = 'rate'; e.innerHTML = 'This page <b id="fps">...</b>'; $('pause').before(e); }
 $('pause').onclick = () => { perf.paused = !perf.paused; $('pause').setAttribute('aria-pressed', perf.paused); $('pause').textContent = perf.paused ? 'Resume' : 'Pause'; };
 function graph() {
-  const c = $('graph'), k = Math.min(devicePixelRatio, 2), W = c.clientWidth, H = c.clientHeight, x = c.getContext('2d'); if (!W) return;
-  if (c.width !== Math.round(W * k) || c.height !== Math.round(H * k)) { c.width = Math.round(W * k); c.height = Math.round(H * k); }
-  x.setTransform(k, 0, 0, k, 0, 0); x.clearRect(0, 0, W, H); x.font = '13px Saira, sans-serif'; x.textBaseline = 'middle';
+  const f = fit($('graph')); if (!f) return; const { x, W, H } = f;
   for (const [m] of METHODS) { const l = perf.data[m].line; while (l.length > 2 && l[1][0] < perf.at - SPAN) l.shift(); }
   const top = Math.max(0.1, ...METHODS.flatMap(([m]) => perf.data[m].line.map((p) => p[1]))) * 1.08, e = 10 ** Math.floor(Math.log10(top / 2)), step = [1, 2, 5, 10].map((n) => n * e).find((n) => top / n <= 3);
   const max = Math.ceil(top / step) * step, L = 58, R = W - 8, T = 9, B = H - 22, X = (t) => R - (perf.at - t) / SPAN * (R - L), Y = (v) => B - v / max * (B - T);
@@ -474,13 +574,37 @@ const SEG = {
   views: [Object.keys(VIEWS).map((k) => [k, VIEWS[k][0]]), (k) => state.view === k, go],
   against: [[['none', 'Nothing'], ['march', 'Live march'], ['flat', 'Flat cards']], (k) => state.against === k, (k) => { state.against = k; }],
   count: [[4, 2, 1].map((s) => [s, String(DIRS[s])]), (k) => state.step === k, (k) => { state.step = k; buildRig(); }],
+  add: [Object.keys(KINDS).map((k) => [k, '+ ' + KINDS[k].name]), () => false, (k) => { addThing(k); }],
+  tool: [[['translate', 'Move'], ['rotate', 'Turn'], ['slide', 'Slide']], (k) => (state.slide ? k === 'slide' : k === handles.mode), (k) => { state.slide = k === 'slide' && !state.slide; if (state.slide) Object.assign(chosen, { from: chosen.mesh.position.clone(), phase: 0 }); else if (k !== 'slide') handles.setMode(k); }],
+  lay: [[['across', 'Across'], ['toward', 'Toward me'], ['up', 'Upright']], () => false, (k) => { state.slide = false; layThing(k); }],
   show: [[['ship', 'Ship'], ['tint', 'View mix'], ['rig', 'The bake']], (k) => state[k], (k) => { state[k] = !state[k]; }],
 };
 for (const [id, [items, , act]] of Object.entries(SEG)) for (const [k, name] of items) { const b = document.createElement('button'); b.type = 'button'; b.textContent = name; b.dataset.k = k; b.onclick = () => { act(k); sync(); }; $(id).append(b); }
 function sync() {
   for (const [id, [items, on]] of Object.entries(SEG)) items.forEach(([k], i) => $(id).children[i].setAttribute('aria-pressed', !!on(k)));
+  $('edit').hidden = $('drop').hidden = !chosen; $('none').hidden = !!chosen; [...$('add').children].forEach((b) => { b.disabled = things.length >= MOST; b.removeAttribute('aria-pressed'); }); [...$('lay').children].forEach((b) => b.removeAttribute('aria-pressed'));
+  $('list').replaceChildren(...things.map((t) => { const b = document.createElement('button'); b.type = 'button'; b.textContent = t.name; b.setAttribute('aria-pressed', t === chosen); b.onclick = () => { choose(t); sync(); }; return b; }));
+  if (chosen) {
+    const k = KINDS[chosen.kind]; $('lenL').textContent = k.labels[0]; $('wideRow').hidden = !k.labels[1]; $('wide').max = chosen.kind === 'sheet' ? 2 : 0.5;
+    $('len').value = chosen.len; $('wide').value = chosen.wide; $('lenN').textContent = metres(chosen.len); $('wideN').textContent = metres(chosen.wide); showFar();
+  }
   const two = state.against !== 'none'; $('wipe').hidden = $('tagR').hidden = !two; $('tagR').textContent = state.against === 'march' ? 'Live ray march' : 'Flat cards, no warp';
   $('wipe').style.left = state.wipe * 100 + '%'; $('wipe').setAttribute('aria-valuenow', Math.round(state.wipe * 100));
+}
+// Depth: how far past the cloud's middle the object stands, as the camera sees it.
+function showFar() { if (!chosen) return; const v = chosen.mesh.position.dot(away()); $('far').value = v; $('farN').textContent = (v > 0 ? '+' : '') + metres(v); }
+$('far').oninput = () => { state.slide = false; const d = away(), p = chosen.mesh.position; p.addScaledVector(d, $('far').value - p.dot(d)); sync(); };
+$('len').oninput = () => { chosen.len = +$('len').value; reshape(chosen); sync(); };
+$('wide').oninput = () => { chosen.wide = +$('wide').value; reshape(chosen); sync(); };
+$('drop').onclick = () => { dropThing(chosen); sync(); };
+{ // A tap on an object, not a drag, chooses it.
+  const ray = new THREE.Raycaster(), c = renderer.domElement; let down = null;
+  c.addEventListener('pointerdown', (e) => { down = handles.dragging ? null : [e.clientX, e.clientY]; });
+  c.addEventListener('pointerup', (e) => {
+    if (!down || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 6) return; const b = c.getBoundingClientRect();
+    ray.setFromCamera({ x: (e.clientX - b.left) / b.width * 2 - 1, y: 1 - (e.clientY - b.top) / b.height * 2 }, camera);
+    const hit = ray.intersectObjects(things.map((t) => t.mesh))[0]; if (hit) { choose(things.find((t) => t.mesh === hit.object)); sync(); }
+  });
 }
 const setWipe = (x) => { state.wipe = Math.min(0.97, Math.max(0.03, x)); sync(); };
 $('wipe').onpointerdown = (e) => { $('wipe').setPointerCapture(e.pointerId); e.preventDefault(); };
@@ -508,8 +632,8 @@ function drawSteps() {
 }
 if (RES) { const top = Math.max(...Object.values(RES.error_pct)); $('errs').innerHTML = [4, 2, 1].map((s) => `<h3 style="margin:14px 0 4px">${DIRS[s]} directions</h3>` + [['flat', 'Flat cards'], ['warp', 'Warped']].map(([m, n]) => { const e = RES.error_pct[`${m}_${s}`]; return `<div class="bar"><span>${n}</span><i style="background:var(--${m});width:${e / top * 100}%"></i><b>${e.toFixed(1)}%</b></div>`; }).join('')).join(''); }
 
-new ResizeObserver(resize).observe($('stage')); resize(); drawSteps(); sync(); draw(); drawThree(); $('load').remove();
-let last = performance.now(), tally = 0, held = false; const seen = new Map([[$('stage'), true], [$('perf'), true], [$('times'), false]]);
+new ResizeObserver(resize).observe($('stage')); resize(); drawSteps(); addThing('prism', { at: [0.06, 0.02, 0.1] }); sync(); draw(); showCover(); drawThree(); $('load').remove();
+let last = performance.now(), tally = 0, held = false; const seen = new Map([[$('stage'), true], [$('depth'), true], [$('perf'), true], [$('times'), false]]);
 const watch = new IntersectionObserver((l) => l.forEach((e) => seen.set(e.target, e.isIntersecting))); for (const e of seen.keys()) watch.observe(e);
 new ResizeObserver(graph).observe($('graph'));
 renderer.setAnimationLoop((now) => {
@@ -518,15 +642,19 @@ renderer.setAnimationLoop((now) => {
   if (seen.get($('stage'))) {
     if (!calm) shipT = (shipT + dt / 60) % 1;
     if (state.drift) camera.position.applyAxisAngle(new THREE.Vector3(0, 1, 0), dt * 0.10);
+    if (state.slide) { chosen.phase += dt * 0.6; chosen.mesh.position.copy(chosen.from).addScaledVector(lengthwise(chosen), Math.sin(chosen.phase) * 1.3); }
     controls.update(); draw(); if (++tally % 8 === 0) drawThree();
   }
+  if (chosen && seen.get($('depth')) && now - coverAt > 150) { coverAt = now; showCover(); if (document.activeElement !== $('far')) showFar(); }
   if (!perf.paused) { perf.at += Math.min(gap, 1000) / 1000; probe(now); if (now - perf.drawn > 66) { perf.drawn = now; graph(); report(); } }
 });
 
-const shot = (view, more = {}, t = 0.10) => () => { Object.assign(state, { against: 'none', step: 1, ship: true, tint: false, wipe: 0.5 }); go(view); Object.assign(state, more, { drift: false }); if (more.step) buildRig(); shipT = t; sync(); held = true; draw(); drawThree(); };
+const shot = (view, more = {}, t = 0.10, put = []) => () => { while (things.length) dropThing(things[0]); made = 0; Object.assign(state, { against: 'none', step: 1, ship: true, tint: false, wipe: 0.5 }); go(view); Object.assign(state, more, { drift: false }); if (more.step) buildRig(); shipT = t; put.forEach(([k, m]) => addThing(k, m)); sync(); held = true; draw(); drawThree(); showCover(); };
 window.NEBULA_POSE = (view, more, t) => shot(view, more, t)();
+window.NEBULA_COVER = (eye, a, b) => { eyeCam.position.set(...eye); return measureCover(eyeCam, new THREE.Vector3(...a), new THREE.Vector3(...b)); };   // tools/mockups/nebula_warp_cover.mjs
 window.MOCKUP_SCENE = scene;
-window.MOCKUP_SHOTS = { front: shot('drift'), close: shot('close', { against: 'march' }, 0.2), behind: shot('behind', { against: 'march' }), few_flat: shot('drift', { against: 'flat', step: 2 }), inside: shot('inside', { against: 'march' }, 0.6), bake: shot('bake'), mix: shot('drift', { tint: true }), ship_in: shot('behind', {}, 0.45) };
+window.MOCKUP_SHOTS = { front: shot('drift'), close: shot('close', { against: 'march' }, 0.2), behind: shot('behind', { against: 'march' }), few_flat: shot('drift', { against: 'flat', step: 2 }), inside: shot('inside', { against: 'march' }, 0.6), bake: shot('bake'), mix: shot('drift', { tint: true }), ship_in: shot('behind', {}, 0.45),
+  prism: shot('drift', { against: 'march', ship: false }, 0.1, [['prism', { at: [0.06, 0.02, 0.1] }]]), sheet: shot('drift', { against: 'march', ship: false }, 0.1, [['sheet', { wide: 1.4 }]]) };
 window.MOCKUP_READY = true;
 })();
 </script>

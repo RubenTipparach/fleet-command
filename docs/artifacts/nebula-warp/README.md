@@ -23,8 +23,13 @@ python3 tools/space/nebula_warp_atlas.py /tmp/cloud.npz /tmp/bake
 
 The errors on the page: `tools/mockups/nebula_warp_measure.mjs`, then `tools/mockups/nebula_warp_error.py`.
 
+How well the warp covers solid objects: `tools/mockups/nebula_warp_cover.mjs` (200 random bars; mean error 18.5, 9.9 and
+7.2 points with 9, 38 and 146 directions, worst tenth 20.8 or more with 146).
+
 ## Versions
 
 - 2026-12-30, cloud session: version 1, version id `1798658385-b8a0`.
 - 2026-12-30, cloud session: version 2, version id `1798660856-f4dd`: a live draw-time graph under the picture (warp, flat
   cards, live march; the GPU's own clock where the browser gives it), in place of the timing button.
+- 2026-12-30, cloud session: version 3, version id `1798664369-eb34`: the depth test panel, with objects to place in the gas
+  and a graph of the gas in front of them, warp against live march.
