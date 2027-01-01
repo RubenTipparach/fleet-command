@@ -1,0 +1,621 @@
+<!doctype html>
+<!--
+  Mockup 42, Ice shader (OpenSpec change ice-shader). One fragment shader that ray traces ice: broken slabs as convex
+  solids with exact internal bounces, and the slab of lake ice they stand on. The picture sharpens while the camera is still.
+
+  Owns: the scene's layout (ROWS), the looks (LIGHTS), the shader (TRACE) and the frame loop that averages its samples.
+  Units are metres. Contract with tools/mockups/shoot.mjs: MOCKUP_SHOTS, MOCKUP_READY, MOCKUP_SCENE.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ice shader</title>
+<meta name="claude:search" content="A ray-traced ice shader in three.js: broken turquoise ice slabs standing on a frozen lake with cracks, trapped bubbles and snow. Orbit the view, change the light between low sun, noon, blue hour and aurora, and tune clarity, cracks, bubbles, frost and snow with sliders. Also: frozen lake, refraction and glass demo, ice material playground.">
+<style>
+  :root { color-scheme: dark; --ink: #eef6fb; --dim: #a9c0cf; --line: rgba(190,225,245,.24); --panel: rgba(8,18,28,.74); --hot: #7fe3ea; }
+  * { box-sizing: border-box; min-width: 0; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #0a1420; color: var(--ink);
+    font: 16px/1.4 "Rajdhani", "Segoe UI", system-ui, sans-serif; }
+  #stage, #stage canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; outline: none; }
+  header { position: fixed; left: 20px; top: 14px; max-width: 420px; text-shadow: 0 1px 8px rgba(0,10,20,.75); pointer-events: none; }
+  h1 { margin: 0; font-size: 32px; line-height: 1.05; font-weight: 600; }
+  header a { pointer-events: auto; color: var(--ink); font-size: 14px; display: inline-block; padding: 6px 0; }
+  button, input { font: inherit; color: inherit; }
+  button { min-height: 44px; min-width: 44px; padding: 0 14px; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; cursor: pointer; white-space: nowrap; }
+  button:hover { border-color: var(--hot); }
+  button[aria-pressed=true] { border-color: var(--hot); color: var(--hot); }
+  :focus-visible { outline: 2px solid var(--hot); outline-offset: 2px; }
+  #views { position: fixed; left: 20px; right: 340px; bottom: 16px; display: flex; gap: 8px; overflow-x: auto; scrollbar-width: none; }
+  #views button { flex: none; }
+  #toggle { position: fixed; right: 20px; top: 14px; }
+  #panel { position: fixed; right: 20px; top: 66px; width: 296px; max-height: calc(100% - 82px); overflow: auto; padding: 12px 14px;
+    background: var(--panel); border: 1px solid var(--line); border-radius: 8px; }
+  #panel[hidden] { display: none; }
+  #lights { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 8px; }
+  label { display: grid; grid-template-columns: 84px minmax(0,1fr); align-items: center; gap: 10px; min-height: 44px; }
+  input[type=range] { width: 100%; height: 44px; margin: 0; accent-color: var(--hot); background: none; }
+  #copy { grid-column: 1 / -1; }
+  #acts { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 6px; }
+  #meter { margin: 10px 0 0; color: var(--dim); font-size: 14px; font-variant-numeric: tabular-nums; }
+  #wait { position: fixed; inset: 0; display: grid; place-items: center; font-size: 20px; color: var(--dim); pointer-events: none; text-align: center; padding: 20px; }
+  #wait[hidden] { display: none; }
+  @media (max-width: 760px) { h1 { font-size: 24px; } header { left: 16px; max-width: 60%; }
+    #toggle { right: 16px; } #views { left: 16px; right: 16px; bottom: 12px; }
+    #panel { left: 16px; right: 16px; width: auto; top: auto; bottom: 66px; max-height: 46%; } }
+  @media (max-height: 480px) { #panel { left: auto; right: 16px; width: 280px; top: 62px; bottom: 12px; max-height: none; }
+    #views { right: 312px; } }
+</style>
+</head>
+<body>
+<div id="stage"></div>
+<header><h1>Ice shader</h1><a href="https://claude.ai/artifact/8VqA9YjhCrgoiY2CGR1Qxu">All Fleet Command mockups (the tracker)</a></header>
+<div id="wait" role="status">Building the ice shader. The first time can take several seconds.</div>
+<button id="toggle" aria-expanded="true" aria-controls="panel">Controls</button>
+<section id="panel" aria-label="Controls"><div id="lights"></div><div id="sliders"></div>
+  <div id="acts"><button id="reset">Reset</button><button id="reseed">New ice</button><button id="copy">Copy the GLSL</button></div><p id="meter"></p></section>
+<nav id="views" aria-label="Views"></nav>
+
+<script src="https://cdn.jsdelivr.net/npm/three@0.147.0/build/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.147.0/examples/js/controls/OrbitControls.js"></script>
+
+<script id="trace" type="x-shader">
+precision highp float; precision highp int; precision highp sampler2D; precision highp sampler3D;
+in vec2 vUv; out vec4 outColor;
+
+uniform sampler2D tPrev;    // the average so far
+uniform sampler2D tShape;   // one row per piece: centre+plane count, three axes, then its planes (normal, distance)
+uniform sampler3D tNoise;   // tiling gradient noise: value, and its gradient in yzw, so normals never show texels
+uniform int uFrame, uCount;
+uniform vec2 uRes;
+uniform mat4 uCamW; uniform vec2 uTan; uniform float uFocus, uLens;
+uniform vec4 uBall[64]; uniform vec3 uMin, uMax;
+uniform vec3 uSun, uSunCol, uAmb, uHor, uZen, uWarm, uBelt; uniform float uAurora, uCloud;
+uniform float uClarity, uCracks, uBubbles, uFrost, uSnow, uDisp, uWave;
+
+const float IOR = 1.31;
+const float PI = 3.14159265;
+const vec3 SIGMA = vec3(3.1, .41, .20);      // absorption per metre: red goes first, so depth turns ice turquoise
+
+// ---- random numbers: integer hash with full avalanche (pcg3d, Jarzynski and Olano 2020) ----
+uvec3 pcg(uvec3 v) { v = v * 1664525u + 1013904223u; v.x += v.y*v.z; v.y += v.z*v.x; v.z += v.x*v.y; v ^= v >> 16u; v.x += v.y*v.z; v.y += v.z*v.x; v.z += v.x*v.y; return v; }
+uvec3 gSeed; float gHash; vec3 gR3, gJit; // one sample's random offsets, set in main()
+vec3 rnd() { gSeed = pcg(gSeed); return vec3(gSeed) / 4294967295.; }
+vec3 cellRnd(ivec3 c) { return vec3(pcg(uvec3(c + 32768))) / 4294967295.; }
+
+vec4 nz(vec3 p) { return texture(tNoise, p * .125); }
+float fbm(vec3 p) { return nz(p).x * .55 + nz(p.yzx * 2.03 + 3.1).x * .28 + nz(p.zxy * 4.1 + 1.7).x * .14; }
+float sat(float x) { return clamp(x, 0., 1.); }
+vec3 sig() { return SIGMA / uClarity; }
+
+// ---- sky, mountains and sun ----
+vec3 hazeCol(vec3 d) {
+  float az = .5 + .5 * dot(normalize(d.xz + 1e-5), normalize(uSun.xz));
+  return mix(uHor, uWarm * .42, pow(az, 4.) * .7) + uWarm * pow(az, 12.) * .25 + uBelt * pow(1. - az, 2.) * .35;
+}
+vec3 sky(vec3 d) {
+  vec2 h = normalize(d.xz + 1e-5);
+  float y = max(d.y, 0.), mu = dot(d, uSun), az = .5 + .5 * dot(h, normalize(uSun.xz));
+  vec3 c = mix(mix(uHor, uWarm * .42, pow(az, 4.) * .7), uZen, 1. - exp(-y * 4.6));
+  c += uWarm * (pow(az, 12.) * exp(-y * 9.) * .25 + pow(max(mu, 0.), 14.) * .16 + pow(max(mu, 0.), 110.) * .8);
+  c += uBelt * pow(1. - az, 2.) * exp(-pow((y - .13) / .1, 2.));
+  // thin cloud, drawn out by the wind
+  vec2 q = d.xz / (y + .16);
+  float cl = nz(vec3(q.x * .7 + q.y * .3, 2.3, q.y * 2.1)).x + .5 * nz(vec3(q.x * 1.9, 5.1, q.y * 5.3 + q.x)).x + .25 * nz(vec3(q.x * 4.1, 1.1, q.y * 11.)).x;
+  cl = smoothstep(.05, .95, cl) * smoothstep(.02, .22, y) * uCloud;
+  c = mix(c, uAmb * .9 + uWarm * (.25 + 1.6 * pow(max(mu, 0.), 5.)), cl * .7);
+  if (uAurora > 0.) {
+    vec2 st = floor(vec2(atan(d.z, d.x) * 210., d.y * 210.));
+    vec3 r = cellRnd(ivec3(st, 7)); vec2 f = fract(vec2(atan(d.z, d.x) * 210., d.y * 210.)) - .5 - (r.xy - .5) * .6;
+    c += step(.985, r.z) * smoothstep(.16, .0, length(f)) * vec3(.7, .85, 1.) * (r.x * r.x * 2.) * uAurora;
+    for (int i = 0; i < 22; i++) {
+      float u = (float(i) + gHash) / 22.; vec2 a = d.xz / (y + .10) * (1. + u * .85) * .42;
+      vec2 wq = a + .55 * nz(vec3(a * .6, 1.)).xy; float w = nz(vec3(wq.x * .8 + 1.3, 3.7, wq.y * .8)).x, rays = .35 + 1.1 * sat(nz(vec3(a * 6.5, 2.)).x + .45 * nz(vec3(a * 15., 5.)).x + .4);
+      c += exp(-abs(w) * 26.) * rays * mix(vec3(.06, 1., .46), vec3(.50, .12, .95), smoothstep(.25, 1., u)) * exp(-u * 2.3) * smoothstep(-.02, .06, u) * .21 * uAurora * smoothstep(.02, .16, y);
+    }
+  }
+  // two snow ranges round the horizon, the far one paler
+  float e = d.y / length(d.xz);
+  for (int i = 0; i < 2; i++) {
+    float k = float(i);
+    vec3 p = vec3(h * (2.6 + 1.7 * k), 4.2 + k * 3.);
+    float r = .5 + .5 * nz(p).x; r += .34 * (1. - 2. * abs(nz(p * 2.3).x)) + .15 * (1. - 2. * abs(nz(p * 5.1).x)) + .06 * nz(p * 13.).x;
+    float top = mix(.115, .052, k) * r, K = mix(26., 40., k);
+    vec2 tg = vec2(-h.y, h.x); float side = sign(dot(tg, uSun.xz));
+    vec3 mp = vec3(h * K, e * K * .62); mp += .55 * nz(mp * .45).yzw; vec4 g = nz(mp), g2 = nz(mp * 2.7), g3 = nz(mp * 7.3);
+    float slope = dot(tg, g.yz + .75 * g2.yz + .45 * g3.yz) * side, lit = smoothstep(-.9, 1.1, slope);
+    vec3 m = mix(vec3(.07, .085, .12), vec3(.86, .91, .98), smoothstep(-.30, .12, g.x + .6 * g2.x + .4 * g3.x + (e / top - .42) * .9)) * (uAmb * .42 + uSunCol * .20 * lit * lit);
+    m = mix(m, hazeCol(d), mix(.52, .26, k) + .35 * smoothstep(.03, 0., e));
+    c = mix(c, m, smoothstep(top + .0012, top - .0012, e));
+  }
+  return c;
+}
+// The sun's disc with a little glare round it: what a mirror or a clean facet throws back.
+float sunLobe(vec3 d) { float m = dot(d, uSun) - 1.; return exp(m / 6e-5) * 34. + exp(m / 7e-4) * 2.4 + exp(m / 9e-3) * .10; }
+
+// ---- convex pieces: the slabs and the rubble ----
+vec4 row(int i, int c) { return texelFetch(tShape, ivec2(c, i), 0); }
+bool convex(int i, vec3 ro, vec3 rd, out float tN, out float tF, out vec3 nN, out vec3 nF) {
+  vec4 c = row(i, 0); vec3 o = ro - c.xyz; int np = int(c.w); tN = -1e9; tF = 1e9; nN = nF = vec3(0, 1, 0);
+  for (int j = 0; j < np; j++) {
+    vec4 P = row(i, 4 + j); float dn = dot(P.xyz, rd), s = P.w - dot(P.xyz, o);
+    if (abs(dn) < 1e-6) { if (s < 0.) return false; continue; }
+    float t = s / dn;
+    if (dn < 0.) { if (t > tN) { tN = t; nN = P.xyz; } } else if (t < tF) { tF = t; nF = P.xyz; }
+  }
+  return tN < tF && tF > 1e-4;
+}
+bool inBox(vec3 ro, vec3 rd) { vec3 a = (uMin - ro) / rd, b = (uMax - ro) / rd, lo = min(a, b), hi = max(a, b); return max(max(lo.x, lo.y), lo.z) < min(min(hi.x, hi.y), hi.z) && min(min(hi.x, hi.y), hi.z) > 0.; }
+bool ball(int i, vec3 ro, vec3 rd) { vec3 o = uBall[i].xyz - ro; float b = dot(o, rd), r = uBall[i].w; return dot(o, o) - b * b < r * r && b > -r; }
+
+int nearest(vec3 ro, vec3 rd, int skip, inout float t, out vec3 n, out float tExit) {
+  int id = -1; n = vec3(0, 1, 0); tExit = 0.;
+  if (!inBox(ro, rd)) return id;
+  for (int i = 0; i < uCount; i++) {
+    if (i == skip || !ball(i, ro, rd)) continue;
+    float a, b; vec3 nN, nF;
+    if (convex(i, ro, rd, a, b, nN, nF) && a > 1e-4 && a < t) { t = a; n = nN; id = i; tExit = b; }
+  }
+  return id;
+}
+// Sunlight reaching a point. Ice does not block it: what passes is tinted by how much ice it crossed.
+vec3 sunThrough(vec3 p, int skip) {
+  vec3 T = vec3(1), s = normalize(uSun + gJit * .012);
+  if (!inBox(p, s)) return T;
+  for (int i = 0; i < uCount; i++) {
+    if (i == skip || !ball(i, p, s)) continue;
+    float a, b; vec3 x, y;
+    if (convex(i, p, s, a, b, x, y)) T *= exp(-(sig() * 1.15 + .55) * (b - max(a, 0.))) * .62;
+  }
+  return T;
+}
+// A piece's surface: bevelled and chipped edges, melt waves, and the columns ice breaks along.
+vec3 surfN(int i, vec3 p, vec3 nf, out float edge) {
+  vec4 c = row(i, 0), ax = row(i, 1), ay = row(i, 2), az = row(i, 3); vec3 o = p - c.xyz; int np = int(c.w);
+  vec4 n1 = nz(o * 1.7 + ax.w), n2 = nz(o * 5.3 + ax.w), n3 = nz(o * 19. + ax.w);
+  float chip = .007 + .012 * sat(n2.x + .4 * n3.x + .25);
+  vec3 s = vec3(0);
+  for (int j = 0; j < np; j++) { vec4 P = row(i, 4 + j); s += P.xyz * exp(max((dot(P.xyz, o) - P.w) / chip, -40.)); }
+  vec3 n = normalize(s);
+  edge = sat((1. - dot(n, nf)) * 5.);
+  float side = 1. - smoothstep(.5, .85, abs(dot(nf, ay.xyz)));
+  vec3 q = vec3(dot(o, ax.xyz), dot(o, ay.xyz), dot(o, az.xyz));
+  vec4 cA = nz(vec3(q.x * 9., q.y * 1.3, q.z * 9.) + ax.w), cB = nz(vec3(q.x * 26., q.y * 2.5, q.z * 26.) + ax.w);
+  vec3 col = cA.yzw * vec3(1, .14, 1) * .10 + cB.yzw * vec3(1, .1, 1) * .045;
+  vec3 g = n1.yzw * .075 + n2.yzw * .04 + n3.yzw * .012 + side * (ax.xyz * col.x + ay.xyz * col.y + az.xyz * col.z);
+  return normalize(n - uWave * (g - n * dot(g, n)));
+}
+float fres(float c, float eta) { // exact, for unpolarised light; 1 past the critical angle
+  float s2 = eta * eta * (1. - c * c); if (s2 >= 1.) return 1.;
+  float t = sqrt(1. - s2), a = (eta * c - t) / (eta * c + t), b = (eta * t - c) / (eta * t + c); return .5 * (a * a + b * b);
+}
+
+// ---- snow and frost ----
+float lakeSnow(vec2 x) {
+  float a = nz(vec3(x.x * .20 + x.y * .11, 1.7, x.y * .55)).x + .5 * nz(vec3(x.x * .7 + x.y * .3, 6.1, x.y * 1.9)).x + .26 * nz(vec3(x.x * 2.2 + x.y, 3.3, x.y * 6.1)).x + .12 * nz(vec3(x.x * 9., 2.3, x.y * 23.)).x;
+  a -= .55 * exp(-dot(x - vec2(.6, 3.), x - vec2(.6, 3.)) * .05);
+  a += .07 * nz(vec3(x.x * 31., 5.7, x.y * 37.)).x; return smoothstep(.06, .24, a + uSnow * .9 - .62);
+}
+vec3 snowLit(vec3 p, vec3 n, vec3 v, vec3 sunT, float ao) {
+  float d = dot(n, uSun);
+  vec3 c = vec3(.90, .94, .99) * (uSunCol * sunT * (sat(d) * .72 + .10 * sat(d * .5 + .5)) + uAmb * ao * (.62 + .38 * n.y));
+  // crystals that happen to face the sun
+  c *= .93 + .16 * nz(p * 23.).x + .22 * nz(p * 97.).x * smoothstep(7., 1.5, length(v)); // packed grains, when close
+  float dist = length(v); ivec3 k = ivec3(floor(p * 420.)); vec3 r = cellRnd(k);
+  vec3 m = normalize(r * 2. - 1. + n * .4), hv = normalize(uSun - normalize(v));
+  return c + uSunCol * sunT * smoothstep(.988, 1., dot(m, hv)) * 6. * smoothstep(9., 1.5, dist);
+}
+
+// ---- inside the lake ----
+vec3 lakeBody(vec3 p, vec3 d, vec3 light, float dist) {
+  vec3 lit = light * 1.7; // gas and cracks gather light from every side
+  const float H = 1.05; float len = H / max(-d.y, .06); vec3 col = vec3(0), T = vec3(1), s = sig();
+  // bubbles: flat discs of gas frozen one below another, so they stack and slide past each other as you move
+  float px = dist * uTan.y / uRes.y * 2.;
+  for (int k = 0; k < 11; k++) {
+    float fk = float(k), yk = -.035 - fk * .066 - .012 * sin(fk * 2.3), t = yk / d.y; if (t > len) break;
+    vec2 q = p.xz + d.xz * t;
+    for (int m = 0; m < 2; m++) {
+      float cs = m == 0 ? .50 : .12; ivec2 c = ivec2(floor(q / cs)); vec3 r = cellRnd(ivec3(c, 11 + m)), r2 = cellRnd(ivec3(c, 31 + k * 2 + m));
+      vec2 ctr = (vec2(c) + .5 + (r.xy - .5) * .36 + (r2.xy - .5) * .12) * cs;
+      float patchy = nz(vec3(ctr * .33, 7.7)).x + .5 * nz(vec3(ctr * .9, 2.2)).x;
+      float on = step(r.z, sat(uBubbles * .75 + patchy * .9 - .12)) * step(r2.z, m == 0 ? .72 : .4);
+      float rad = cs * (.05 + .29 * r2.x * (.25 + .75 * r.x * r.x)), a2 = atan(q.y - ctr.y, q.x - ctr.x);
+      float l = length(q - ctr) * (1. + .20 * nz(vec3(q * 9., r.x * 8.)).x + .10 * sin(a2 * 2. + r.x * 6.)), w = px + .004;
+      float disc = smoothstep(rad + w, rad - w, l) * on; if (disc < .003) continue;
+      float rim = smoothstep(rad * .55, rad, l); vec2 to = (q - ctr) / rad;
+      float a = disc * mix(.50, .88, rim), sh = .62 + .34 * dot(to, normalize(uSun.xz)) * rim + .25 * smoothstep(.5, 0., length(to + .35 * normalize(uSun.xz)));
+      vec3 deep = exp(-s * (t - yk) * .72);
+      col += T * a * sh * lit * deep * vec3(.86, .96, 1.); T *= 1. - a;
+    }
+  }
+  // cracks: curtains hanging from the long lines on the surface, solved against the ray, each with its own wander
+  for (int k = 0; k < 28; k++) {
+    vec3 r = cellRnd(ivec3(k, 5, 1)), r2 = cellRnd(ivec3(k, 9, 2)); bool big = k < 9;
+    float an = (big ? .25 : 1.1) + r.x * PI, lean = (r.y - .5) * .7; vec2 dir = vec2(cos(an), sin(an)), nr = vec2(-dir.y, dir.x);
+    vec2 o = (r2.xy - .5) * (big ? vec2(9, 10) : vec2(8, 9)) + vec2(.3, 1.6); float vd = dot(nr, d.xz) + lean * d.y, t = 0., res = 1., u = 0., v = 0.;
+    vec3 x = p;
+    for (int j = 0; j < 4; j++) {
+      x = p + d * t; u = dot(x.xz - o, dir); float wn = .42 * nz(vec3(u * .33, r.z * 8., 1.)).x + .10 * nz(vec3(u * 1.7, r.z * 8., 4.)).x + .022 * nz(vec3(u * 7., x.y * 5., r.z * 8.)).x + .03 * nz(vec3(u * 2., x.y * 2.3, r.z * 5.)).x;
+      v = dot(x.xz - o, nr) + lean * x.y + wn; res = v; if (j == 0) { // the line on the surface itself
+        float ext = big ? 1. : smoothstep(1.9 * r2.z + .7, 1.3 * r2.z + .3, abs(u));
+        float w = (big ? .0048 : .0026) * (.5 + sat(nz(vec3(u * 2.3, 3., r.z * 9.)).x + .5)), ln = ext * uCracks * min(w / px * 1.2, 1.) * smoothstep(w + px, w * .2, abs(v));
+        col += T * ln * .8 * lit * vec3(.88, .96, 1.); T *= 1. - ln * .8; }
+      t -= v / (abs(vd) < .05 ? .05 * (vd < 0. ? -1. : 1.) : vd);
+      if (t < 0. || t > len) break;
+    }
+    if (t < 0. || t > len || abs(res) > .02) continue;
+    float dep = -x.y, reach = (big ? .72 : .36) * (.45 + .75 * sat(nz(vec3(u * .8, r.z * 8., 6.)).x + .5)), ext = big ? 1. : smoothstep(1.9 * r2.z + .7, 1.3 * r2.z + .3, abs(u));
+    float tex = nz(vec3(u * 3.1, dep * 7., r.z * 9.)).x + .6 * nz(vec3(u * 13., dep * 4., r.z * 9.)).x + .35 * nz(vec3(u * 31., dep * 31., 1.)).x;
+    float mask = ext * smoothstep(reach, reach * .35, dep + .10 * tex) * sat(.42 + .55 * tex);
+    vec3 cn = normalize(vec3(nr.x, lean, nr.y) + .25 * nz(vec3(u * 5., dep * 5., r.z * 7.)).yzw);
+    float graze = pow(1. - abs(dot(d, cn)), 2.), a = sat(mask * mix(.34, .95, graze) * uCracks);
+    vec3 deep = exp(-s * (t + dep) * .75);
+    col += T * a * lit * deep * vec3(.78, .95, 1.) * (.62 + .6 * sat(tex)); T *= 1. - a;
+  }
+  // the ice itself, faintly milky, over black water
+  vec3 body = vec3(.008, .070, .100) * (1. + .7 * fbm(vec3(p.xz * .5 + d.xz * .5, 2.)));
+  return col + T * light * (body * (1. - exp(-s.yyy * len * 1.6)) + vec3(.002, .012, .018));
+}
+
+// ---- what a ray leaving the ice sees: pieces, lake or sky, shaded simply. Only one sky lookup, whatever it hits ----
+vec3 world(vec3 ro, vec3 rd, int skip, out bool open) {
+  float t = rd.y < -1e-4 ? -ro.y / rd.y : 1e9, tE, t0 = t; if (t < 0.) t = t0 = 1e9; vec3 n; int id = nearest(ro, rd, skip, t, n, tE);
+  vec3 add = vec3(0), w = vec3(1), dir = rd; open = false; float haze = 0.;
+  if (id >= 0) {
+    vec3 p = ro + rd * t, sT = sunThrough(p + n * .002, id); float th = min(tE, t0) - t, e; vec3 m = surfN(id, p, n, e);
+    float f = fres(sat(-dot(rd, m)), 1. / IOR), sn = smoothstep(.55, .9, n.y + .5 * nz(p * 4.).x) * sat(uSnow * 1.5);
+    vec3 tr = exp(-sig() * (th + .25));
+    add = tr * (1. - f) * (1. - exp(-th * 1.9)) * (uSunCol * sT * .12 + uAmb * .26) * (.72 + .85 * smoothstep(0., .5, nz(p * 2.2).x * .6 + .5 * nz(p * vec3(17., 5., 17.)).x + .4 * nz(p * 37.).x)) * vec3(.75, .95, 1.) + f * mix(uHor, uZen, .35) + e * .16 * (uAmb + uSunCol * sT * .15);
+    add = mix(add, snowLit(p, m, rd * 20., sT, 1.), sn); w = tr * (1. - f) * (1. - sn) * .8;
+    dir = normalize(rd - m * .22); if (dir.y < 0.) { dir.y = -dir.y; w *= .35; }
+  } else if (t < 1e8) {
+    vec3 p = ro + rd * t, sT = sunThrough(p + vec3(0, .002, 0), -1); float s = lakeSnow(p.xz), f = fres(sat(-rd.y), 1. / IOR);
+    vec3 wv = nz(vec3(p.xz * 1.1, 1.)).yzw * .012 * uWave; dir = normalize(reflect(rd, normalize(vec3(-wv.x, 1, -wv.y)))); dir.y = abs(dir.y);
+    vec3 light = uSunCol * sT * (uSun.y * .55 + .05) + uAmb * .7;
+    add = mix(light * vec3(.022, .085, .108), snowLit(p, vec3(0, 1, 0), rd * 20., sT, 1.), s); w = vec3(f * (1. - s)); haze = 1. - exp(-t * .007);
+  } else open = true;
+  vec3 c = add + w * sky(dir); return mix(c, hazeCol(rd), haze);
+}
+
+// ---- inside a piece: absorption, milky scatter lit by the sun through the ice, fracture sheets and bubble sheets ----
+vec3 media(int id, vec3 p, vec3 d, float len, int b, vec3 sunO, out vec3 T) {
+  vec4 c = row(id, 0), ax = row(id, 1), ay = row(id, 2), az = row(id, 3); vec3 s = sig(), col = vec3(0); T = vec3(1);
+  mat3 M = transpose(mat3(ax.xyz, ay.xyz, az.xyz)); vec3 q = M * (p - c.xyz), qd = M * d; float ht = ay.w, sz = az.w;
+  int N = b == 1 ? 5 : 2; float dt = len / float(N), od = 0.; float mu = dot(d, uSun), g = .55;
+  float ph = mix(1., (1. - g * g) / pow(1. + g * g - 2. * g * mu, 1.5), .6);
+  for (int k = 0; k < N; k++) {
+    float t = (float(k) + gHash) * dt; vec3 x = p + d * t, l = q + qd * t; float a, e; vec3 u, v;
+    convex(id, x, uSun, a, e, u, v); e = max(e, 0.);
+    float yy = l.y / ht, wisps = fbm(vec3(l.x * 2.6, l.y * 6., l.z * 2.6) + ax.w);
+    float m = .10 + 2.2 * smoothstep(.45, 1.1, yy + .6 * wisps) + 2.6 * smoothstep(.20, .62, wisps) + .5 * smoothstep(.7, 1., -yy);
+    m *= .42 + .55 * uFrost;
+    vec3 li = uSunCol * sunO * exp(-(s + .5) * e) * ph * .075 + uAmb * exp(-s * (ht - abs(l.y)) * .7) * .30;
+    vec3 a3 = exp(-s * t) * exp(-od); od += m * dt; col += a3 * (1. - exp(-m * dt)) * li * vec3(.86, .97, 1.);
+  }
+  T *= exp(-od);
+  if (b <= 3) {
+    for (int k = 0; k < 7; k++) { // fracture sheets: thin gaps of air, near mirrors at a shallow angle
+      vec3 r = cellRnd(ivec3(k, int(ax.w * 97.), 3)), r2 = cellRnd(ivec3(k, int(ax.w * 97.), 8));
+      vec3 h = normalize(vec3(r.x - .5, (r.y - .5) * .9, r.z - .5)); float off = (r2.x - .5) * sz * 1.1, hd = dot(h, qd); if (abs(hd) < .02) continue;
+      float t = (off - dot(h, q)) / hd; vec3 l = q + qd * t; t += .09 * sz * nz(l * 2.1 + r * 9.).x / hd; if (t < 0. || t > len) continue;
+      l = q + qd * t; vec4 w = nz(l * 6.3 + r * 5.), w2 = nz(l * 21. + r * 5.);
+      vec3 ctr = (r2.yzx - .5) * vec3(sz, ht, sz) * .9; float R = sz * (.28 + .5 * r.y);
+      float ring = length(l - ctr) / R, mask = smoothstep(1., .72, ring + .22 * w.x + .08 * w2.x) * uCracks; if (mask < .004) continue;
+      float rib = .5 + .5 * sin(ring * 46. + w.x * 7.); // ribs that spread from where it broke
+      vec3 cn = normalize(h + .13 * w.yzw + .06 * w2.yzw + .05 * rib); float gz = 1. - abs(dot(cn, qd)), a = sat(mask * mix(.05 + .22 * rib * rib * sat(w.x + .5), .95, gz * gz * gz) + mask * smoothstep(.10, .0, abs(ring + .22 * w.x + .10 * w2.x - .86)) * .55);
+      vec3 wn = ax.xyz * cn.x + ay.xyz * cn.y + az.xyz * cn.z, rf = reflect(d, wn);
+      vec3 film = mix(vec3(1), .55 + .75 * cos(6.283 * ((1.1 + 2.2 * (w.x + .5) * (1. - ring)) * abs(dot(cn, qd)) * 1.6 + vec3(0, .33, .67))), .34 * smoothstep(.9, .3, ring));
+      float up = sat(rf.y * .5 + .5); vec3 li = mix(uHor * .55 + uAmb * .15, mix(uHor, uZen, .5) + uAmb * .25, up) + uWarm * pow(sat(dot(rf, uSun)), 6.) * .8 + uSunCol * sunO * (.085 + 1.6 * pow(sat(dot(rf, uSun)), 50.));
+      col += T * exp(-s * t) * a * li * max(film, 0.); T *= 1. - a;
+    }
+    for (int k = 0; k < 3; k++) { // bubbles, in the sheets they froze in
+      float yk = ht * (.66 - .55 * float(k)) , t = (yk - q.y) / qd.y; if (t < 0. || t > len || abs(qd.y) < .03) continue;
+      vec3 l = q + qd * t; float cs = .034 + .016 * float(k); ivec2 cc = ivec2(floor(l.xz / cs)); vec3 r = cellRnd(ivec3(cc, 60 + k + int(ax.w * 31.)));
+      vec2 ctr = (vec2(cc) + .5 + (r.xy - .5) * .5) * cs; float on = step(r.z, sat(uBubbles * .8 + nz(vec3(ctr * 2.1, ax.w)).x - .1)), rad = cs * (.014 + .25 * pow(r.x, 7.)), dd = length((l.xz - ctr) * vec2(1. + .5 * r.y, 1.));
+      float a = smoothstep(rad + .0016, rad - .0012, dd) * on * (.25 + .5 * smoothstep(rad * .35, rad, dd));
+      col += T * exp(-s * t) * a * (uAmb * .7 + uSunCol * sunO * .2); T *= 1. - a;
+    }
+  }
+  T *= exp(-s * len); return col;
+}
+
+vec3 trace(vec3 ro, vec3 rd, out float depth) {
+  float t = rd.y < -1e-4 ? -ro.y / rd.y : 1e9, tE; vec3 nf; int id = nearest(ro, rd, -1, t, nf, tE); depth = min(t, 400.);
+  if (t > 1e8) return sky(rd) + uSunCol * sunLobe(rd) * .8;
+  vec3 p = ro + rd * t, L = vec3(0), T = vec3(1), pos = p, d = rd, co = p, cd, cw, n; float e = 0.; vec3 sunO;
+  float haze = 1. - exp(-t * .007); int last = 0;
+  if (id < 0) {
+    // the lake. Distance to the nearest piece gives the drift round its foot and the shade under it
+    float near = 9.; if (all(greaterThan(p.xz, uMin.xz - .6)) && all(lessThan(p.xz, uMax.xz + .6)))
+      for (int i = 0; i < uCount; i++) { vec3 o = p - uBall[i].xyz; if (dot(o, o) > pow(uBall[i].w + .6, 2.)) continue;
+        vec4 c = row(i, 0); float m = -9.; for (int j = 0; j < int(c.w); j++) { vec4 P = row(i, 4 + j); m = max(m, dot(P.xyz, o) - P.w); } near = min(near, m); }
+    sunO = sunThrough(p + vec3(0, .003, 0), -1);
+    float fade = exp(-t * .06), sn = lakeSnow(p.xz), foot = smoothstep(.20, .0, near + .16 * nz(p * 3.1).x + .05 * nz(p * 13.).x - .02) * sat(uSnow * 2.2);
+    sn = max(sn, foot);
+    vec4 a = nz(vec3(p.x * .9, 1.3, p.z * .9)), b = nz(vec3(p.x * 4.7, 2.3, p.z * 4.7)), g = nz(vec3(p.x * 2.1 + p.z, 4., p.z * 6.3)), g2 = nz(p * 31.);
+    n = normalize(vec3(0, 1, 0) - uWave * vec3(a.y * .011 + b.y * .007, 0, a.w * .011 + b.w * .007) * (.25 + .75 * fade));
+    vec3 ns = normalize(vec3(0, 1, 0) - vec3(g.y * .22 + g2.y * .05, 0, g.w * .30 + g2.w * .05) * (.3 + .7 * fade));
+    float ao = mix(.35, 1., smoothstep(-.02, .42, near));
+    vec3 light = uSunCol * sunO * (uSun.y * .9 + .07) + uAmb * 1.05 * ao;
+    d = refract(rd, n, 1. / IOR); float f = fres(sat(-dot(rd, n)), 1. / IOR), dust = .16 * sat(uFrost) * smoothstep(-.1, .7, b.x + a.x * .8 + g.x * .4);
+    sn = max(sn, dust);
+    L = sn < .99 ? (1. - sn) * (1. - f) * lakeBody(p, d, light, t) : vec3(0); L += sn * snowLit(p, ns, rd * t, sunO, ao);
+    vec3 r3 = gR3 - .5; cd = normalize(reflect(rd, normalize(n + r3 * .010))); cd.y = abs(cd.y); cw = vec3(f * (1. - sn)); co.y += .0005; T = vec3(0);
+  } else {
+    n = surfN(id, p, nf, e); if (dot(n, rd) > -.02) n = normalize(n - rd * (dot(n, rd) + .04)); sunO = sunThrough(p + nf * .002, id); vec4 a = nz(p * 4.3), b = nz(p * 15.); last = 7;
+    float up = smoothstep(.56, .74, n.y - .14 + .62 * a.x + .30 * b.x + .16 * nz(p * 43.).x) * sat(uSnow * 1.8);
+    float fr = sat(e * (.35 + .5 * b.x) + smoothstep(.15, .9, a.x + .5 * b.x + .25 * nz(p * 47.).x) * .55 + smoothstep(.34, .0, p.y + .12 * a.x) * .35) * uFrost;
+    float self = smoothstep(-.1, .35, dot(nf, uSun)), cov = max(up, fr * .8); vec3 sl = sunO * self;
+    L = cov * (snowLit(p, normalize(n - a.yzw * .16 - b.yzw * .12 - nz(p * 41.).yzw * .07), rd * t, sl, .9) + (1. - self) * uSunCol * sunO * .10 * vec3(.55, .9, 1.) * fr);
+    float f = fres(sat(-dot(rd, n)), 1. / IOR); cd = reflect(rd, n); cw = vec3((1. - cov) * f); T = vec3((1. - cov) * (1. - f));
+    d = refract(rd, normalize(n + (gR3 - .5) * .035 * uFrost), 1. / IOR);
+  }
+  for (int b = 0; b <= last; b++) {
+    vec3 disp = vec3(-1);
+    if (b > 0) {
+      float tN, len; vec3 a, nF; if (!convex(id, pos, d, tN, len, a, nF)) break; len = max(len, 1e-4); bool floorHit = false;
+      if (d.y < 0.) { float tl = -pos.y / d.y; if (tl < len) { len = max(tl, 0.); floorHit = true; } }
+      vec3 tr, in_ = media(id, pos, d, len, b, sunO, tr); L += T * in_; T *= tr; pos += d * len;
+      if (floorHit) { float m = smoothstep(-.1, .55, fbm(vec3(pos.xz * 2.1, 3.)) + .35 * nz(vec3(pos.xz * 17., 1.)).x); L += T * (uAmb * .6 + uSunCol * .07) * mix(vec3(.012, .085, .115), vec3(.34, .55, .62), m * .6); break; }
+      float e2; vec3 n2 = surfN(id, pos, nF, e2); if (dot(n2, d) < .02) n2 = normalize(n2 + d * (.04 - dot(n2, d)));
+      // frost on the far face, lit from outside and seen through the ice
+      vec4 fa = nz(pos * 4.3); float cv = sat(max(smoothstep(.50, .86, nF.y - .16 + .62 * fa.x) * sat(uSnow * 1.8), (e2 * .5 + smoothstep(.2, .9, fa.x + .5 * nz(pos * 15.).x) * .5) * uFrost));
+      L += T * cv * (uAmb * .55 + uSunCol * sunO * (.05 + .30 * sat(dot(nF, uSun)))); T *= 1. - cv;
+      cd = refract(d, -n2, IOR); float c = dot(d, n2), R = fres(sat(c), IOR);
+      cw = R >= 1. ? vec3(0) : T * (1. - R); co = pos;
+      if (R < 1.) for (int k = 0; k < 3; k++) { vec3 q = refract(d, -n2, IOR + (float(k) - 1.) * .016 * uDisp); disp[k] = q == vec3(0) ? 0. : sunLobe(q); }
+      T *= R; d = reflect(d, n2); pos -= nF * 1e-4;
+    }
+    if (max(cw.x, max(cw.y, cw.z)) > .003) {
+      bool open; vec3 w = world(co, cd, id, open); if (open) w += uSunCol * (b == 0 ? vec3(sunLobe(cd)) : disp); L += cw * w;
+    }
+    if (max(T.y, T.z) < .006) break;
+  }
+  L += T * uAmb * vec3(.10, .32, .38);
+  return mix(L, hazeCol(rd), haze);
+}
+
+void main() {
+  gSeed = uvec3(gl_FragCoord.xy, uFrame); vec3 a = rnd(), b = rnd(), c = rnd(); bool first = uFrame == 0;
+  vec2 j = first ? vec2(0) : (a.xy + vec2(b.z, c.z) - 1.) * .85; gHash = first ? .5 : a.z; gR3 = first ? vec3(.5) : c; gJit = first ? vec3(0) : normalize(b - .5) * c.x;
+  vec2 uv = ((gl_FragCoord.xy + j) / uRes * 2. - 1.) * uTan;
+  vec3 dir = vec3(uv, -1.) * uFocus; float an = b.x * 2. * PI, rr = first ? 0. : sqrt(b.y) * uLens; vec3 o = vec3(cos(an) * rr, sin(an) * rr, 0.);
+  vec3 ro = (uCamW * vec4(o, 1.)).xyz, rd = normalize(mat3(uCamW) * (dir - o)); float z;
+  vec3 col = trace(ro, rd, z); if (any(isnan(col)) || any(isinf(col))) col = vec3(0);
+  col = min(col, vec3(26.));
+  vec4 prev = texelFetch(tPrev, ivec2(gl_FragCoord.xy), 0);
+  outColor = first ? vec4(col, z) : mix(prev, vec4(col, z), 1. / float(uFrame + 1));
+}
+</script>
+
+<script>
+(function () {
+const $ = (id) => document.getElementById(id);
+const headless = navigator.webdriver === true;
+const SAMPLES = 384;                       // the picture is finished, and the GPU rests, after this many
+const shotSamples = window.SHOT_SAMPLES || +location.hash.slice(1) || 14; // headless stills only; #2 after the page's name makes a quick one
+let renderer;
+try { renderer = new THREE.WebGLRenderer({ antialias: false, preserveDrawingBuffer: true, powerPreference: 'high-performance' }); } catch (e) { renderer = null; }
+const gl = renderer && renderer.getContext();
+const FULL = gl && !!gl.getExtension('EXT_color_buffer_float'); // some phones only draw to 16-bit floats: fine, a little less smooth
+if (!renderer || !renderer.capabilities.isWebGL2 || !(FULL || gl.getExtension('EXT_color_buffer_half_float'))) {
+  $('wait').textContent = 'This page needs WebGL 2 with float render targets, which this browser does not offer.'; window.MOCKUP_READY = true; return;
+}
+renderer.autoClear = false;
+$('stage').append(renderer.domElement);
+renderer.domElement.tabIndex = 0;
+renderer.domElement.setAttribute('aria-label', 'Broken ice slabs on a frozen lake. Drag to orbit, scroll or pinch to zoom.');
+
+const rng = (a) => () => { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
+
+// ---- noise: gradient noise with its gradient, tiling every 8 cells, 64 texels a side ----
+function noiseTexture() {
+  const P = 8, N = 64, r = rng(7), G = new Float32Array(P * P * P * 3);
+  for (let i = 0; i < P * P * P; i++) { const z = r() * 2 - 1, a = r() * 6.2831853, s = Math.sqrt(1 - z * z); G.set([s * Math.cos(a), s * Math.sin(a), z], i * 3); }
+  const out = new Uint16Array(N * N * N * 4), half = THREE.DataUtils.toHalfFloat, f = (t) => t * t * t * (t * (t * 6 - 15) + 10), df = (t) => 30 * t * t * (t * (t - 2) + 1);
+  let o = 0;
+  for (let k = 0; k < N; k++) for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
+    const p = [(i + .5) * P / N, (j + .5) * P / N, (k + .5) * P / N], c = p.map(Math.floor), t = p.map((v, a) => v - c[a]), w = t.map(f), dw = t.map(df);
+    let v = 0, gx = 0, gy = 0, gz = 0;
+    for (let q = 0; q < 8; q++) {
+      const a = q & 1, b = q >> 1 & 1, e = q >> 2, g = (((c[2] + e) % P) * P * P + ((c[1] + b) % P) * P + (c[0] + a) % P) * 3;
+      const n = G[g] * (t[0] - a) + G[g + 1] * (t[1] - b) + G[g + 2] * (t[2] - e);
+      const wx = a ? w[0] : 1 - w[0], wy = b ? w[1] : 1 - w[1], wz = e ? w[2] : 1 - w[2], W = wx * wy * wz;
+      v += W * n; gx += W * G[g] + (a ? 1 : -1) * dw[0] * wy * wz * n; gy += W * G[g + 1] + (b ? 1 : -1) * dw[1] * wx * wz * n; gz += W * G[g + 2] + (e ? 1 : -1) * dw[2] * wx * wy * n;
+    }
+    for (const x of [v, gx, gy, gz]) out[o++] = half(x * 1.5);
+  }
+  const T = new THREE.Data3DTexture(out, N, N, N); T.format = THREE.RGBAFormat; T.type = THREE.HalfFloatType;
+  T.minFilter = T.magFilter = THREE.LinearFilter; T.wrapS = T.wrapT = T.wrapR = THREE.RepeatWrapping; T.unpackAlignment = 1; T.needsUpdate = true; return T;
+}
+
+// ---- the pieces: [x, z, heading deg, lean from flat deg, roll deg, half width, half length, half thickness] in metres ----
+const ROWS = [
+  [-.15, .05, 12, 78, 9, .74, 1.34, .155], [-1.28, -.28, -24, 64, -13, .66, .98, .14], [.98, -.30, 34, 69, -8, .62, .92, .17],
+  [1.95, .22, -16, 47, 12, .70, .86, .15], [-2.25, .18, 20, 41, 6, .74, .90, .15], [.42, .78, 58, 29, 16, .48, .60, .13],
+  [-.92, .72, -48, 24, -10, .52, .58, .12], [2.98, -.35, 42, 33, -7, .60, .72, .14], [-3.25, -.42, -36, 54, 10, .52, .74, .13],
+  [.25, -1.05, -8, 57, -14, .82, .95, .16], [-2.0, -1.25, 66, 38, 9, .66, .72, .14], [1.72, -1.28, -62, 60, 5, .56, .80, .15],
+];
+const MAXP = 18, MAXS = 64;
+const shapeData = new Float32Array((4 + MAXP) * MAXS * 4), tShape = new THREE.DataTexture(shapeData, 4 + MAXP, MAXS, THREE.RGBAFormat, THREE.FloatType);
+const balls = Array.from({ length: MAXS }, () => new THREE.Vector4()), bMin = new THREE.Vector3(), bMax = new THREE.Vector3(); let count = 0;
+
+function addPiece(pos, quat, planes, ht, size, seed) { // planes are local [nx, ny, nz, d]; faces that never show are dropped
+  const P = planes.map((a) => { const l = Math.hypot(a[0], a[1], a[2]); return a.map((v) => v / l); }), used = new Set(), box = new THREE.Box3(), pts = [];
+  for (let i = 0; i < P.length; i++) for (let j = i + 1; j < P.length; j++) for (let k = j + 1; k < P.length; k++) {
+    const m = new THREE.Matrix3().set(...P[i].slice(0, 3), ...P[j].slice(0, 3), ...P[k].slice(0, 3)); if (Math.abs(m.determinant()) < 1e-5) continue;
+    const v = new THREE.Vector3(P[i][3], P[j][3], P[k][3]).applyMatrix3(m.invert());
+    if (P.every((q) => q[0] * v.x + q[1] * v.y + q[2] * v.z <= q[3] + 1e-5)) { used.add(i).add(j).add(k); pts.push(v); }
+  }
+  const at = new THREE.Vector3(...pos), w = pts.map((v) => v.clone().applyQuaternion(quat).add(at)); w.forEach((v) => box.expandByPoint(v));
+  const c = box.getCenter(new THREE.Vector3()), R = Math.max(...w.map((v) => v.distanceTo(c))), row = count * (4 + MAXP) * 4, kept = [...used].sort((a, b) => a - b).slice(0, MAXP);
+  const put = (col, v, x) => shapeData.set([v.x, v.y, v.z, x], row + col * 4), axis = (x, y, z) => new THREE.Vector3(x, y, z).applyQuaternion(quat);
+  put(0, at, kept.length); put(1, axis(1, 0, 0), seed); put(2, axis(0, 1, 0), ht); put(3, axis(0, 0, 1), size);
+  kept.forEach((i, n) => put(4 + n, axis(P[i][0], P[i][1], P[i][2]), P[i][3]));
+  balls[count].set(c.x, c.y, c.z, R * 1.001); bMin.min(box.min); bMax.max(box.max); count++;
+}
+function buildIce(seed) {
+  const r = rng(seed), q = new THREE.Quaternion(), e = new THREE.Euler(), rad = Math.PI / 180; count = 0; bMin.setScalar(1e9); bMax.setScalar(-1e9); shapeData.fill(0);
+  for (const [x, z, yaw, lean, roll, hw, hl, ht] of ROWS) {
+    const planes = [[(r() - .5) * .07, 1, (r() - .5) * .07, ht], [(r() - .5) * .07, -1, (r() - .5) * .07, ht]], n = 5 + Math.floor(r() * 2), a0 = r() * 6.28;
+    for (let i = 0; i < n; i++) { const a = a0 + (i + (r() - .5) * .8) / n * 6.2832, c = Math.cos(a), s = Math.sin(a); planes.push([c, (r() - .5) * .55, s, Math.hypot(c * hw, s * hl) * (.66 + .42 * r())]); }
+    { const k = (r() < .5 ? -1 : 1), a = .9 + 1.3 * r(), b = .05 + .3 * r(), l = (v, w) => Math.hypot(v * hw, hl) * w; planes.push([k * a, (r() - .5) * .5, -1, l(a, .62 + .16 * r())], [-k * b, (r() - .5) * .5, -1, l(b, .92 + .16 * r())]); } // a broken peak, never a round top
+    for (let i = 0; i < 4; i++) { const a = r() * 6.2832, c = Math.cos(a), s = Math.sin(a), y = (r() < .5 ? -1 : 1) * (.5 + r() * 1.1), l = Math.hypot(1, y); planes.push([c, y, s, (Math.hypot(c * hw, s * hl) * (.83 + .1 * r()) + Math.abs(y) * ht * (.55 + .35 * r()))]); }
+    e.set(lean * rad, yaw * rad, roll * rad, 'YXZ'); q.setFromEuler(e);
+    const at = V(x, Math.sin(lean * rad) * hl * .74, z), sd = r() * 8; addPiece(at.toArray(), q.clone(), planes, ht, Math.max(hw, hl), sd);
+    if (count < 12 && hl > .8) { // a thinner layer split off its face, the way lake ice parts along its winters
+      const h2 = ht * (.28 + .2 * r()), k = r() < .5 ? -1 : 1, off = V((r() - .5) * .2, k * (ht + h2 - .006), .10 + .25 * r()).applyQuaternion(q);
+      const p2 = planes.slice(2).map((p) => [p[0], p[1], p[2], p[3] * (.70 + .26 * r())]); addPiece(at.add(off).toArray(), q.clone(), [[0, 1, 0, h2], [0, -1, 0, h2], ...p2], h2, Math.max(hw, hl), sd + 3);
+    }
+  }
+  for (let i = 0; i < 40; i++) { // rubble, thickest at the ridge's foot
+    const big = i < 9, s = big ? .13 + .12 * r() : .03 + .07 * r() * r() + .02 * r(), x = (r() + r() - 1) * 3.9, z = .25 + (r() + r() - 1) * (big ? 1.5 : 2.3), planes = [];
+    for (let k = 0; k < 11; k++) { const y = r() * 2 - 1, a = r() * 6.2832, h = Math.sqrt(1 - y * y); planes.push([h * Math.cos(a), y, h * Math.sin(a), s * (.62 + .4 * r())]); }
+    for (const a of [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]) planes.push([...a, s * (1 + .5 * r())]);
+    e.set(r() * 6.28, r() * 6.28, r() * 6.28); addPiece([x, s * .42, z], q.setFromEuler(e).clone(), planes, s, s, r() * 8);
+  }
+  tShape.needsUpdate = true;
+}
+
+// ---- looks ----
+const V = (...a) => new THREE.Vector3(...a), sunAt = (az, el) => { const a = az * Math.PI / 180, e = el * Math.PI / 180; return V(Math.sin(a) * Math.cos(e), Math.sin(e), -Math.cos(a) * Math.cos(e)); };
+const LIGHTS = {
+  'Low sun': { az: -24, el: 9, sun: V(7.6, 4.1, 1.85), amb: V(.22, .36, .62), hor: V(.27, .33, .44), zen: V(.022, .088, .25), warm: V(1.45, .60, .16), belt: V(.10, .035, .07), aurora: 0, cloud: .8, ev: 1.0 },
+  'Noon': { az: 38, el: 34, sun: V(5.2, 4.9, 4.4), amb: V(.34, .54, .86), hor: V(.46, .68, .96), zen: V(.022, .12, .46), warm: V(.30, .28, .24), belt: V(0, 0, 0), aurora: 0, cloud: .7, ev: .62 },
+  'Blue hour': { az: -30, el: 3.5, sun: V(1.15, .50, .36), amb: V(.11, .20, .42), hor: V(.13, .19, .34), zen: V(.010, .042, .15), warm: V(.80, .24, .10), belt: V(.07, .03, .08), aurora: 0, cloud: .9, ev: 1.9 },
+  'Aurora': { az: -38, el: 26, sun: V(.62, .78, 1.0), amb: V(.05, .15, .15), hor: V(.035, .085, .10), zen: V(.006, .014, .034), warm: V(.02, .035, .05), belt: V(0, 0, 0), aurora: 1, cloud: .15, ev: 2.5 },
+};
+const SLIDERS = { clarity: ['Clarity', .35, 3, 1], cracks: ['Cracks', 0, 1, .8], bubbles: ['Bubbles', 0, 1, .5], frost: ['Frost', 0, 1.5, .6], snow: ['Snow', 0, 1, .45],
+  wave: ['Waves', 0, 2.5, 1], disp: ['Rainbow', 0, 4, 1.4], sun: ['Sun round', -180, 180, -24], high: ['Sun height', 2, 60, 9], lens: ['Lens blur', 0, .05, .010], ev: ['Exposure', .3, 4, 1] };
+const S = {}; for (const k in SLIDERS) S[k] = SLIDERS[k][3];
+
+const U = { tPrev: { value: null }, tShape: { value: tShape }, tNoise: { value: noiseTexture() }, uFrame: { value: 0 }, uCount: { value: 0 }, uRes: { value: new THREE.Vector2() }, uCamW: { value: new THREE.Matrix4() },
+  uTan: { value: new THREE.Vector2() }, uFocus: { value: 5 }, uLens: { value: 0 }, uBall: { value: balls }, uMin: { value: bMin }, uMax: { value: bMax } };
+for (const k of ['uSun', 'uSunCol', 'uAmb', 'uHor', 'uZen', 'uWarm', 'uBelt']) U[k] = { value: V(0, 0, 0) };
+for (const k of ['uAurora', 'uCloud', 'uClarity', 'uCracks', 'uBubbles', 'uFrost', 'uSnow', 'uDisp', 'uWave']) U[k] = { value: 0 };
+
+const tri = new THREE.BufferGeometry(); tri.setAttribute('position', new THREE.Float32BufferAttribute([-1, -1, 0, 3, -1, 0, -1, 3, 0], 3)); tri.setAttribute('uv', new THREE.Float32BufferAttribute([0, 0, 2, 0, 0, 2], 2));
+const VERT = 'out vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0., 1.); }';
+const pass = (frag, uniforms) => { const m = new THREE.ShaderMaterial({ glslVersion: THREE.GLSL3, vertexShader: VERT, fragmentShader: frag, uniforms, depthTest: false, depthWrite: false }), q = new THREE.Mesh(tri, m), s = new THREE.Scene(); q.frustumCulled = false; s.add(q); return { m, s }; };
+const flat = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+const TR = pass($('trace').textContent.trim(), U);
+const HEAD = 'precision highp float; in vec2 vUv; out vec4 outColor; uniform sampler2D tA; ';
+const DOWN = pass(HEAD + 'uniform vec2 uPx; void main(){ vec3 c = vec3(0); for (int i = 0; i < 16; i++) { vec2 o = vec2(i & 3, i >> 2) - 1.5; vec3 s = texture(tA, vUv + o * uPx).rgb; c += min(s, 12.); } outColor = vec4(c / 16., 1.); }', { tA: { value: null }, uPx: { value: new THREE.Vector2() } });
+const BLUR = pass(HEAD + 'uniform vec2 uPx; void main(){ vec3 c = vec3(0); float w = 0.; for (int i = -6; i <= 6; i++) { float k = exp(-float(i * i) * .07); c += texture(tA, vUv + uPx * float(i)).rgb * k; w += k; } outColor = vec4(c / w, 1.); }', { tA: { value: null }, uPx: { value: new THREE.Vector2() } });
+const SHOW = pass(HEAD + `uniform sampler2D tB, tC; uniform float uEv; uniform vec2 uRes;
+  vec3 aces(vec3 c) { c = mat3(.59719,.07600,.02840,.35458,.90834,.13383,.04823,.01566,.83777) * c; c = (c * (c + .0245786) - .000090537) / (c * (.983729 * c + .4329510) + .238081);
+    return clamp(mat3(1.60475,-.10208,-.00327,-.53108,1.10813,-.07276,-.07367,-.00605,1.07602) * c, 0., 1.); }
+  void main(){ vec3 c = texture(tA, vUv).rgb; c = c * .90 + texture(tB, vUv).rgb * .065 + texture(tC, vUv).rgb * .055; vec2 q = vUv - .5; c *= uEv * 1.25 * (1. - .55 * dot(q, q));
+    c = max(mix(vec3(dot(c, vec3(.2126, .7152, .0722))), c, 1.12), 0.); c = aces(pow(c / .18, vec3(1.13)) * .18); c = mix(c * 12.92, 1.055 * pow(c, vec3(1. / 2.4)) - .055, step(.0031308, c));
+    uvec2 u = uvec2(gl_FragCoord.xy); uint h = u.x * 1664525u + u.y * 1013904223u; h ^= h >> 16u; h *= 2246822519u; h ^= h >> 13u; outColor = vec4(c + (float(h & 255u) / 255. - .5) / 255., 1.); }`,
+  { tA: { value: null }, tB: { value: null }, tC: { value: null }, uEv: { value: 1 }, uRes: { value: new THREE.Vector2() } });
+
+// ---- ice dust drifting in the air, over the finished picture so it moves while the ice stays sharp ----
+const DUST = 700, dustG = new THREE.BufferGeometry(), dr = rng(99), dp = new Float32Array(DUST * 3), ds = new Float32Array(DUST * 4);
+for (let i = 0; i < DUST; i++) { dp.set([dr(), dr(), dr()], i * 3); ds.set([dr(), dr(), dr(), dr()], i * 4); }
+dustG.setAttribute('position', new THREE.BufferAttribute(dp, 3)); dustG.setAttribute('seed', new THREE.BufferAttribute(ds, 4));
+const dustM = new THREE.ShaderMaterial({ glslVersion: THREE.GLSL3, transparent: true, depthTest: false, depthWrite: false, blending: THREE.AdditiveBlending, uniforms: { uT: { value: 0 }, uPix: { value: 1 }, tA: { value: null }, uSun: U.uSun, uCol: { value: V(1, 1, 1) } },
+  vertexShader: `in vec4 seed; uniform float uT, uPix; uniform sampler2D tA; uniform vec3 uSun; out float vA;
+    void main(){ vec3 b = vec3(11., 3.2, 11.), p = position * b + vec3(.34, -.05, .16) * uT * (.6 + .8 * seed.x) + .16 * sin(uT * (.5 + seed.yzx) + seed.xyz * 40.); vec3 c = vec3(cameraPosition.x, 1.5, cameraPosition.z); p = mod(p - c + b * .5, b) - b * .5 + c;
+      vec4 m = viewMatrix * vec4(p, 1.); gl_Position = projectionMatrix * m; float z = length(m.xyz), hid = texture(tA, gl_Position.xy / gl_Position.w * .5 + .5).a; float tw = pow(.5 + .5 * sin(uT * (1.5 + 4. * seed.y) + seed.z * 60.), 9.);
+      float fw = .25 + 1.6 * pow(max(dot(normalize(p - cameraPosition), uSun), 0.), 6.); vA = (z < hid && p.y > 0.) ? (.05 + tw) * fw * smoothstep(.5, 1.5, z) * smoothstep(8., 4., z) : 0.; gl_PointSize = uPix * clamp(7. * (.5 + seed.w) / z, 1.2, 5.); }`,
+  fragmentShader: 'precision highp float; in float vA; out vec4 outColor; uniform vec3 uCol; void main(){ float r = length(gl_PointCoord - .5) * 2.; outColor = vec4(uCol * vA * smoothstep(1., 0., r), 1.); }' });
+const dustS = new THREE.Scene(), dust = new THREE.Points(dustG, dustM); dust.frustumCulled = false; dustS.add(dust);
+const still = matchMedia('(prefers-reduced-motion: reduce)');
+
+// ---- camera ----
+const camera = new THREE.PerspectiveCamera(34, 1, .05, 500), controls = new THREE.OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true; controls.dampingFactor = .09; controls.minDistance = .5; controls.maxDistance = 16; controls.maxPolarAngle = 1.55; controls.enablePan = true;
+let frame = 0, moving = 0, dirty = true;
+const restart = () => { frame = 0; dirty = true; };
+controls.addEventListener('change', () => { restart(); moving = performance.now(); });
+const VIEWS = {
+  ridge: ['Ridge', V(1.35, .92, 6.6), V(-.05, .62, 0)], slab: ['Inside a slab', V(-.55, .95, 2.35), V(-.12, .86, 0)], bubbles: ['Bubbles', V(-.35, .95, 4.35), V(-.1, -.2, 3.05)],
+  low: ['Low on the lake', V(-2.6, .24, 4.3), V(.25, .55, -.2)], rubble: ['Rubble', V(1.15, .42, 2.15), V(.55, .16, .75)], away: ['Sun behind', V(-2.6, 1.15, -5.4), V(0, .6, 0)] };
+const setView = (k) => { const [, p, t] = VIEWS[k], port = camera.aspect < 1 && k !== 'slab' && k !== 'rubble' && k !== 'bubbles'; camera.position.copy(p).sub(t).multiplyScalar(port ? 1.35 : 1).add(t); controls.target.copy(t);
+  if (!$('panel').hidden && innerWidth > 900) { const side = V(1, 0, 0).applyQuaternion(camera.quaternion.setFromRotationMatrix(new THREE.Matrix4().lookAt(camera.position, t, camera.up))).multiplyScalar(camera.position.distanceTo(t) * .085); camera.position.add(side); controls.target.add(side); } // the subject sits clear of the panel
+  controls.update(); restart(); };
+
+// ---- targets ----
+const target = (w, h, type) => new THREE.WebGLRenderTarget(w, h, { type, format: THREE.RGBAFormat, minFilter: type === THREE.FloatType ? THREE.NearestFilter : THREE.LinearFilter, magFilter: type === THREE.FloatType ? THREE.NearestFilter : THREE.LinearFilter, depthBuffer: false, generateMipmaps: false });
+const linear = !!gl.getExtension('OES_texture_float_linear');
+let A, B, b1, b2, b3, b4, W = 0, H = 0, scaleMove = .6, scaleStill = 1, curScale = 0;
+function size(s) {
+  const w = Math.max(64, Math.round(innerWidth * renderer.getPixelRatio() * s)), h = Math.max(64, Math.round(innerHeight * renderer.getPixelRatio() * s)); if (w === W && h === H) return; W = w; H = h; curScale = s;
+  for (const t of [A, B, b1, b2, b3, b4]) t && t.dispose();
+  const T = FULL ? THREE.FloatType : THREE.HalfFloatType; A = target(W, H, T); B = target(W, H, T); for (const t of [A, B]) if (linear) t.texture.minFilter = t.texture.magFilter = THREE.LinearFilter;
+  const q = (k) => target(Math.ceil(W / k), Math.ceil(H / k), THREE.HalfFloatType); b1 = q(4); b2 = q(4); b3 = q(16); b4 = q(16); frame = 0;
+}
+function resize() { renderer.setPixelRatio(headless ? 1 : Math.min(devicePixelRatio, 1.5)); renderer.setSize(innerWidth, innerHeight, false); camera.aspect = innerWidth / innerHeight; camera.fov = camera.aspect < 1 ? 46 : 34; camera.updateProjectionMatrix(); W = 0; restart(); }
+
+let look = 'Low sun';
+function apply() {
+  const L = LIGHTS[look]; U.uSun.value.copy(sunAt(S.sun, S.high)); for (const [k, v] of [['uSunCol', L.sun], ['uAmb', L.amb], ['uHor', L.hor], ['uZen', L.zen], ['uWarm', L.warm], ['uBelt', L.belt]]) U[k].value.copy(v);
+  U.uAurora.value = L.aurora; U.uCloud.value = L.cloud; U.uClarity.value = S.clarity; U.uCracks.value = S.cracks; U.uBubbles.value = S.bubbles; U.uFrost.value = S.frost; U.uSnow.value = S.snow; U.uDisp.value = S.disp; U.uWave.value = S.wave; U.uLens.value = S.lens;
+  dustM.uniforms.uCol.value.copy(L.sun).multiplyScalar(.22 * L.ev); restart();
+}
+const draw = (p, t) => { renderer.setRenderTarget(t); renderer.render(p.s, flat); };
+function sample() {
+  camera.updateMatrixWorld(); U.uCamW.value.copy(camera.matrixWorld); const t = Math.tan(camera.fov * Math.PI / 360); U.uTan.value.set(t * camera.aspect, t); U.uFocus.value = camera.position.distanceTo(controls.target); U.uRes.value.set(W, H); U.uCount.value = count;
+  U.tPrev.value = A.texture; U.uFrame.value = frame; draw(TR, B); [A, B] = [B, A]; frame++; dirty = true;
+}
+function show(now) {
+  if (dirty) { DOWN.m.uniforms.tA.value = A.texture; DOWN.m.uniforms.uPx.value.set(1 / W, 1 / H); draw(DOWN, b1);
+    const blur = (s, d, x, y) => { BLUR.m.uniforms.tA.value = s.texture; BLUR.m.uniforms.uPx.value.set(x / s.width, y / s.height); draw(BLUR, d); };
+    blur(b1, b2, 1, 0); blur(b2, b1, 0, 1); DOWN.m.uniforms.tA.value = b1.texture; DOWN.m.uniforms.uPx.value.set(1 / b1.width, 1 / b1.height); draw(DOWN, b3); blur(b3, b4, 1.3, 0); blur(b4, b3, 0, 1.3); blur(b3, b4, 2.2, 0); blur(b4, b3, 0, 2.2); dirty = false; }
+  const s = SHOW.m.uniforms; s.tA.value = A.texture; s.tB.value = b1.texture; s.tC.value = b3.texture; s.uEv.value = S.ev; draw(SHOW, null);
+  dustM.uniforms.tA.value = A.texture; dustM.uniforms.uT.value = now / 1000; dustM.uniforms.uPix.value = renderer.getPixelRatio() * innerHeight / 900; renderer.render(dustS, camera);
+}
+
+// ---- controls on the page ----
+const inputs = {};
+function setLook(k) { look = k; S.sun = LIGHTS[k].az; S.high = LIGHTS[k].el; S.ev = LIGHTS[k].ev; for (const i of ['sun', 'high', 'ev']) inputs[i].value = S[i]; for (const b of $('lights').children) b.setAttribute('aria-pressed', b.textContent === k); apply(); }
+for (const k in SLIDERS) { const [name, lo, hi, v] = SLIDERS[k], l = document.createElement('label'), i = document.createElement('input'); l.append(name); Object.assign(i, { type: 'range', id: 's-' + k, min: lo, max: hi, step: (hi - lo) / 200, value: v }); i.oninput = () => { S[k] = +i.value; if (k === 'ev') dirty = true; else { moving = performance.now(); apply(); } }; l.append(i); $('sliders').append(l); inputs[k] = i; }
+for (const k in LIGHTS) { const b = document.createElement('button'); b.textContent = k; b.onclick = () => setLook(k); $('lights').append(b); }
+for (const k in VIEWS) { const b = document.createElement('button'); b.textContent = VIEWS[k][0]; b.onclick = () => setView(k); $('views').append(b); }
+const open = (on) => { $('panel').hidden = !on; $('toggle').setAttribute('aria-expanded', on); };
+$('toggle').onclick = () => open($('panel').hidden); open(innerWidth > 900);
+let seed = 11;
+$('reset').onclick = () => { for (const k in SLIDERS) { S[k] = SLIDERS[k][3]; inputs[k].value = S[k]; } seed = 11; buildIce(seed); setLook('Low sun'); setView('ridge'); };
+$('copy').onclick = async () => { let ok = true; try { await navigator.clipboard.writeText($('trace').textContent.trim()); } catch (e) { ok = false; } $('copy').textContent = ok ? 'Copied' : 'Copy was blocked'; setTimeout(() => { $('copy').textContent = 'Copy the GLSL'; }, 1800); };
+$('reseed').onclick = () => { seed++; buildIce(seed); restart(); };
+
+// ---- start: compile without freezing the page where the browser allows it, then run ----
+buildIce(seed); resize(); addEventListener('resize', resize); setLook('Low sun'); setView('ridge'); size(headless ? 1 : scaleMove);
+let prevT = 0, avg = 16, busy = false;
+function loop(now) {
+  requestAnimationFrame(loop); if (busy || document.hidden) { prevT = now; return; }
+  const dt = Math.min(now - prevT, 400); prevT = now; glide(dt); if (camera.position.y < .07) { camera.position.y = .07; camera.lookAt(controls.target); } // never under the ice
+  const active = now - moving < 260, done = frame >= SAMPLES;
+  if (!done) { avg += (dt - avg) * .12; // moving: hold about 30 pictures a second by resolution. Still: full size, as long as a sample stays short
+    if (active) { if (avg > 36) scaleMove = Math.max(.25, scaleMove * .94); else if (avg < 20) scaleMove = Math.min(1, scaleMove * 1.02); }
+    else if (avg > 110 && frame > 4) scaleStill = Math.max(.6, scaleStill * .85); }
+  const want = active ? Math.round(scaleMove * 12) / 12 : scaleStill; if (Math.abs(want - curScale) > .01 || !W) { size(want); avg = Math.min(avg, 40); }
+  if (!done) { const n = !active && avg < 20 && frame > 2 ? 2 : 1; for (let i = 0; i < n; i++) sample(); }
+  show(still.matches ? 0 : now);
+  $('meter').textContent = done ? `Finished: ${SAMPLES} samples at ${W} x ${H}` : `Sample ${frame} of ${SAMPLES} at ${W} x ${H}`;
+}
+// The glide after a drag runs on time, not frames, and ends once it is too slow to see, so a still picture starts soon.
+let held = false; const was = V(0, 0, 0);
+controls.addEventListener('start', () => { held = true; controls.enableDamping = true; }); controls.addEventListener('end', () => { held = false; });
+function glide(dt) { controls.dampingFactor = 1 - Math.pow(.90, dt / 16.7); was.copy(camera.position); controls.update(); if (!held && was.distanceTo(camera.position) < .003 * controls.getDistance()) controls.enableDamping = false; }
+async function shoot(view, lk) { // headless stills: average a fixed number of samples, then hold the picture
+  busy = true; if (lk) setLook(lk); open(innerWidth > 900); setView(view); size(1); frame = 0;
+  for (let i = 0; i < shotSamples; i++) { sample(); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.FLOAT, new Float32Array(4)); if (i % 4 === 3) await new Promise((r) => setTimeout(r)); }
+  $('meter').textContent = `Sample ${frame} of ${SAMPLES} at ${W} x ${H}`; show(4000);
+}
+window.MOCKUP_SCENE = TR.s;
+window.MOCKUP_SHOTS = { ridge: () => shoot('ridge', 'Low sun'), slab: () => shoot('slab', 'Low sun'), bubbles: () => shoot('bubbles', 'Low sun'), low: () => shoot('low', 'Low sun'), rubble: () => shoot('rubble', 'Low sun'), away: () => shoot('away', 'Low sun'),
+  noon: () => shoot('ridge', 'Noon'), blue_hour: () => shoot('ridge', 'Blue hour'), aurora: () => shoot('low', 'Aurora') };
+window.ICE = { S, apply, shoot, camera, controls, sample, show, size, VIEWS };
+renderer.compile(TR.s, flat);
+const prog = renderer.properties.get(TR.m).currentProgram, ext = gl.getExtension('KHR_parallel_shader_compile');
+(function wait() {
+  if (ext && prog && !gl.getProgramParameter(prog.program, ext.COMPLETION_STATUS_KHR)) return setTimeout(wait, 50);
+  setTimeout(() => { if (!headless) { sample(); } $('wait').hidden = true; window.MOCKUP_READY = true; if (!headless) requestAnimationFrame((t) => { prevT = t; loop(t); }); }, 30);
+})();
+})();
+</script>
+</body>
+</html>
