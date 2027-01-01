@@ -1,0 +1,611 @@
+<!doctype html>
+<!--
+  Mockup 42, Ice shader (OpenSpec change ice-shader), v2. Ice traced inside real geometry, in one pass straight to the screen:
+  no post effects, no averaging, and nothing is drawn while nothing moves.
+
+  Owns: the scene's layout (ROWS), the looks (LIGHTS), the shader (script ICE and one main each for the pieces, the lake and
+  the sky), the two bakes that run only when the sun or the ice changes (the sky, and the sunlight on the lake), and the
+  draw-on-demand loop. Units are metres. Contract with tools/mockups/shoot.mjs: MOCKUP_SHOTS, MOCKUP_READY, MOCKUP_SCENE.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ice shader</title>
+<meta name="claude:search" content="A real-time ice shader in three.js: broken turquoise ice slabs standing on a frozen lake with cracks, trapped bubbles and snow. Orbit the view, change the light between low sun, noon, blue hour and aurora, and tune clarity, cracks, bubbles, frost and snow with sliders. Also: frozen lake, refraction and glass demo, ice material playground.">
+<style>
+  :root { color-scheme: dark; --ink: #eef6fb; --dim: #a9c0cf; --line: rgba(190,225,245,.24); --panel: rgba(8,18,28,.74); --hot: #7fe3ea; }
+  * { box-sizing: border-box; min-width: 0; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #0a1420; color: var(--ink);
+    font: 16px/1.4 "Rajdhani", "Segoe UI", system-ui, sans-serif; }
+  #stage, #stage canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; outline: none; }
+  header { position: fixed; left: 20px; top: 14px; max-width: 420px; text-shadow: 0 1px 8px rgba(0,10,20,.75); pointer-events: none; }
+  h1 { margin: 0; font-size: 32px; line-height: 1.05; font-weight: 600; }
+  header a { pointer-events: auto; color: var(--ink); font-size: 14px; display: inline-block; padding: 6px 0; }
+  button, input { font: inherit; color: inherit; }
+  button { min-height: 44px; min-width: 44px; padding: 0 14px; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; cursor: pointer; white-space: nowrap; }
+  button:hover { border-color: var(--hot); }
+  button[aria-pressed=true] { border-color: var(--hot); color: var(--hot); }
+  :focus-visible { outline: 2px solid var(--hot); outline-offset: 2px; }
+  #views { position: fixed; left: 20px; right: 340px; bottom: 16px; display: flex; gap: 8px; overflow-x: auto; scrollbar-width: none; }
+  #views button { flex: none; }
+  #toggle { position: fixed; right: 20px; top: 14px; }
+  #panel { position: fixed; right: 20px; top: 66px; width: 296px; max-height: calc(100% - 82px); overflow: auto; padding: 12px 14px;
+    background: var(--panel); border: 1px solid var(--line); border-radius: 8px; }
+  #panel[hidden] { display: none; }
+  #lights { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 8px; }
+  label { display: grid; grid-template-columns: 84px minmax(0,1fr); align-items: center; gap: 10px; min-height: 44px; }
+  input[type=range] { width: 100%; height: 44px; margin: 0; accent-color: var(--hot); background: none; }
+  #copy { grid-column: 1 / -1; }
+  #acts { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 6px; }
+  #meter { margin: 10px 0 0; color: var(--dim); font-size: 14px; font-variant-numeric: tabular-nums; }
+  #wait { position: fixed; inset: 0; display: grid; place-items: center; font-size: 20px; color: var(--dim); pointer-events: none; text-align: center; padding: 20px; }
+  #wait[hidden] { display: none; }
+  @media (max-width: 760px) { h1 { font-size: 24px; } header { left: 16px; max-width: 60%; }
+    #toggle { right: 16px; } #views { left: 16px; right: 16px; bottom: 12px; }
+    #panel { left: 16px; right: 16px; width: auto; top: auto; bottom: 66px; max-height: 46%; } }
+  @media (max-height: 480px) { #panel { left: auto; right: 16px; width: 280px; top: 62px; bottom: 12px; max-height: none; }
+    #views { right: 312px; } }
+</style>
+</head>
+<body>
+<div id="stage"></div>
+<header><h1>Ice shader</h1><a href="https://claude.ai/artifact/8VqA9YjhCrgoiY2CGR1Qxu">All Fleet Command mockups (the tracker)</a></header>
+<div id="wait" role="status">Building the ice shader. The first time can take several seconds.</div>
+<button id="toggle" aria-expanded="true" aria-controls="panel">Controls</button>
+<section id="panel" aria-label="Controls"><div id="lights"></div><div id="sliders"></div>
+  <div id="acts"><button id="reset">Reset</button><button id="reseed">New ice</button><button id="copy">Copy the GLSL</button></div><p id="meter"></p></section>
+<nav id="views" aria-label="Views"></nav>
+
+<script src="https://cdn.jsdelivr.net/npm/three@0.147.0/build/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.147.0/examples/js/controls/OrbitControls.js"></script>
+
+<script id="ice" type="x-shader">
+precision highp float; precision highp int; precision highp sampler2D; precision highp sampler3D;
+uniform sampler2D tShape;   // one row per piece: centre+plane count, three axes, then its planes (normal, distance)
+uniform sampler3D tNoise;   // tiling gradient noise: value, and its gradient in yzw, so normals never show texels
+uniform sampler2D tSky;     // the baked sky and mountains, round the horizon and up
+uniform sampler2D tLake;    // baked over the ridge: sunlight reaching the lake (rgb) and the distance to the nearest piece (a)
+uniform vec4 uLakeBox;      // that bake's corner and 1 / size
+uniform int uCount, uSlabs; // the slabs come first, then the rubble, which other ice does not need to see
+uniform vec4 uBall[64]; uniform vec3 uMin, uMax;
+uniform vec3 uSun, uSunCol, uAmb, uHor, uZen, uWarm, uBelt;
+uniform float uClarity, uCracks, uBubbles, uFrost, uSnow, uDisp, uWave, uEv, uPx; // uPx: a pixel's width at 1 m
+
+const float IOR = 1.31, PI = 3.14159265;
+const vec3 SIGMA = vec3(3.1, .41, .20);      // absorption per metre: red goes first, so depth turns ice turquoise
+
+// ---- random numbers: integer hash with full avalanche (pcg3d, Jarzynski and Olano 2020) ----
+uvec3 pcg(uvec3 v) { v = v * 1664525u + 1013904223u; v.x += v.y*v.z; v.y += v.z*v.x; v.z += v.x*v.y; v ^= v >> 16u; v.x += v.y*v.z; v.y += v.z*v.x; v.z += v.x*v.y; return v; }
+vec3 cellRnd(ivec3 c) { return vec3(pcg(uvec3(c + 32768))) / 4294967295.; }
+
+vec4 nz(vec3 p) { return textureLod(tNoise, p * .125, 0.); }
+float sat(float x) { return clamp(x, 0., 1.); }
+// pow() of a number below zero is undefined, and a GPU may answer with a black pixel. Rounding puts a dot product of two unit
+// vectors just outside -1 to 1, so every one is clamped before pow(), and squares are multiplied out.
+float sq(float x) { return x * x; }
+float sunSide(vec3 d) { return sat(.5 + .5 * dot(normalize(d.xz + 1e-5), normalize(uSun.xz))); } // 1 toward the sun, 0 away from it
+vec3 sig() { return SIGMA / uClarity; }
+
+// ---- sky: read from the bake. Its rows crowd toward the horizon, where the mountains are ----
+vec2 panoUv(vec3 d) { return vec2(atan(d.z, abs(d.x) + abs(d.z) < 1e-6 ? 1. : d.x) / (2. * PI), sqrt(asin(clamp(d.y, 0., 1.)) / (PI * .5))); }
+vec3 sky(vec3 d) { return textureLod(tSky, panoUv(d), 0.).rgb; }
+vec3 hazeCol(vec3 d) {
+  float az = sunSide(d);
+  return mix(uHor, uWarm * .42, pow(az, 4.) * .7) + uWarm * pow(az, 12.) * .25 + uBelt * sq(1. - az) * .35;
+}
+// The sun's disc with a little glare round it: what a mirror or a clean facet throws back.
+float sunLobe(vec3 d) { float m = dot(d, uSun) - 1.; return exp(m / 1.2e-4) * 18. + exp(m / 9e-4) * 2.2 + exp(m / 9e-3) * .10; }
+
+// Exposure, filmic curve and sRGB at the end of each material, so the picture needs no pass of its own.
+vec4 finish(vec3 c) {
+  c *= uEv * 1.25; c = max(mix(vec3(dot(c, vec3(.2126, .7152, .0722))), c, 1.12), 0.); c = pow(min(c, 60.) / .18, vec3(1.13)) * .18;
+  c = mat3(.59719,.07600,.02840,.35458,.90834,.13383,.04823,.01566,.83777) * c; c = (c * (c + .0245786) - .000090537) / (c * (.983729 * c + .4329510) + .238081);
+  c = clamp(mat3(1.60475,-.10208,-.00327,-.53108,1.10813,-.07276,-.07367,-.00605,1.07602) * c, 0., 1.); c = mix(c * 12.92, 1.055 * pow(c, vec3(1. / 2.4)) - .055, step(.0031308, c));
+  return vec4(c + (cellRnd(ivec3(gl_FragCoord.xy, 1)).x - .5) / 255., 1.);
+}
+
+// ---- convex pieces: the slabs and the rubble ----
+vec4 row(int i, int c) { return texelFetch(tShape, ivec2(c, i), 0); }
+bool convex(int i, vec3 ro, vec3 rd, out float tN, out float tF, out vec3 nN, out vec3 nF) {
+  vec4 c = row(i, 0); vec3 o = ro - c.xyz; int np = int(c.w); tN = -1e9; tF = 1e9; nN = nF = vec3(0, 1, 0);
+  for (int j = 0; j < np; j++) {
+    vec4 P = row(i, 4 + j); float dn = dot(P.xyz, rd), s = P.w - dot(P.xyz, o);
+    if (abs(dn) < 1e-6) { if (s < 0.) return false; continue; }
+    float t = s / dn;
+    if (dn < 0.) { if (t > tN) { tN = t; nN = P.xyz; } } else if (t < tF) { tF = t; nF = P.xyz; }
+  }
+  return tN < tF && tF > 1e-4;
+}
+bool inBox(vec3 ro, vec3 rd) { vec3 a = (uMin - ro) / rd, b = (uMax - ro) / rd, lo = min(a, b), hi = max(a, b); return max(max(lo.x, lo.y), lo.z) < min(min(hi.x, hi.y), hi.z) && min(min(hi.x, hi.y), hi.z) > 0.; }
+bool ball(int i, vec3 ro, vec3 rd) { vec3 o = uBall[i].xyz - ro; float b = dot(o, rd), r = uBall[i].w; return dot(o, o) - b * b < r * r && b > -r; }
+
+// Sunlight reaching a point. Ice does not block it: what passes is tinted by how much ice it crossed.
+vec3 sunThrough(vec3 p, vec3 s, int skip, int n) {
+  vec3 T = vec3(1); if (!inBox(p, s)) return T;
+  for (int i = 0; i < n; i++) {
+    if (i == skip || !ball(i, p, s)) continue;
+    float a, b; vec3 x, y;
+    if (convex(i, p, s, a, b, x, y)) T *= exp(-(sig() * 1.15 + .55) * (b - max(a, 0.))) * .62;
+  }
+  return T;
+}
+vec4 lakeLight(vec2 x) { // the bake, easing to full sun at its border
+  vec2 u = (x - uLakeBox.xy) * uLakeBox.zw, e = smoothstep(0., .03, u) * smoothstep(1., .97, u); return mix(vec4(1, 1, 1, 9), textureLod(tLake, clamp(u, 0., 1.), 0.), e.x * e.y);
+}
+// A piece's surface: bevelled and chipped edges, melt waves, and the columns ice breaks along.
+float gSoft = 0.; // a pixel's width at the piece: an edge is never sharper than that, so it does not sparkle
+vec3 surfN(int i, vec3 p, vec3 nf, float fine, out float edge) {
+  vec4 c = row(i, 0), ax = row(i, 1), ay = row(i, 2), az = row(i, 3); vec3 o = p - c.xyz; int np = int(c.w);
+  vec4 n1 = nz(o * 1.7 + ax.w), n2 = nz(o * 5.3 + ax.w);
+  float k = 1. / (.008 + .012 * sat(n2.x + .25) + gSoft * 1.5); vec3 s = vec3(0);
+  for (int j = 0; j < np; j++) { vec4 P = row(i, 4 + j); s += P.xyz * exp(max((dot(P.xyz, o) - P.w) * k, -40.)); }
+  vec3 n = normalize(s), g = n1.yzw * .075 + n2.yzw * .04; edge = sat((1. - dot(n, nf)) * 5.);
+  float side = 1. - smoothstep(.5, .85, abs(dot(nf, ay.xyz)));
+  if (side > .01) {
+    vec3 q = vec3(dot(o, ax.xyz), dot(o, ay.xyz), dot(o, az.xyz)), col = nz(vec3(q.x * 9., q.y * 1.3, q.z * 9.) + ax.w).yzw * vec3(1, .14, 1) * .10;
+    if (fine > .05) col += nz(vec3(q.x * 26., q.y * 2.5, q.z * 26.) + ax.w).yzw * vec3(1, .1, 1) * .045 * fine;
+    g += side * (ax.xyz * col.x + ay.xyz * col.y + az.xyz * col.z);
+  }
+  return normalize(n - uWave * (g - n * dot(g, n)));
+}
+float fres(float c, float eta) { // exact, for unpolarised light; 1 past the critical angle
+  float s2 = eta * eta * (1. - c * c); if (s2 >= 1.) return 1.;
+  float t = sqrt(1. - s2), a = (eta * c - t) / (eta * c + t), b = (eta * t - c) / (eta * t + c); return .5 * (a * a + b * b);
+}
+
+
+// ---- snow and frost ----
+float lakeSnow(vec2 x, bool close) {
+  float a = nz(vec3(x.x * .20 + x.y * .11, 1.7, x.y * .55)).x + .5 * nz(vec3(x.x * .7 + x.y * .3, 6.1, x.y * 1.9)).x + .26 * nz(vec3(x.x * 2.2 + x.y, 3.3, x.y * 6.1)).x;
+  if (close) a += .12 * nz(vec3(x.x * 9., 2.3, x.y * 23.)).x + .07 * nz(vec3(x.x * 31., 5.7, x.y * 37.)).x;
+  a -= .55 * exp(-dot(x - vec2(.6, 3.), x - vec2(.6, 3.)) * .05);
+  return smoothstep(.06, .24, a + uSnow * .9 - .62);
+}
+vec3 snowLit(vec3 n, vec3 sunT, float ao) {
+  float d = dot(n, uSun); return vec3(.90, .94, .99) * (uSunCol * sunT * (sat(d) * .72 + .10 * sat(d * .5 + .5)) + uAmb * ao * (.62 + .38 * n.y));
+}
+vec3 snowNear(vec3 p, vec3 n, vec3 v, float dist, vec3 sunT, float ao) { // with packed grains, and crystals that happen to face the sun
+  float k = smoothstep(7., 1.5, dist); vec3 c = snowLit(n, sunT, ao) * (.93 + .16 * nz(p * 23.).x + .22 * nz(p * 97.).x * k);
+  if (k > .01) c += uSunCol * sunT * smoothstep(.988, 1., dot(normalize(cellRnd(ivec3(floor(p * 420.))) * 2. - 1. + n * .4), normalize(uSun - v))) * 4. * k;
+  return c;
+}
+
+// ---- what a ray leaving the ice sees: slabs, lake or sky, each shaded simply ----
+vec3 world(vec3 ro, vec3 rd, int skip, out bool open) {
+  float t0 = rd.y < -1e-4 ? max(-ro.y / rd.y, 0.) : 1e9, t = t0, tE = 0.; vec3 n = vec3(0, 1, 0); int id = -1; open = false;
+  if (inBox(ro, rd)) for (int i = 0; i < uSlabs; i++) {
+    if (i == skip || !ball(i, ro, rd)) continue;
+    float a, b; vec3 nN, nF; if (convex(i, ro, rd, a, b, nN, nF) && a > 1e-4 && a < t) { t = a; n = nN; id = i; tE = b; }
+  }
+  vec3 add = vec3(0), w = vec3(1), dir = rd, p = ro + rd * min(t, 1e6); float haze = 0.;
+  if (id >= 0) {
+    float th = min(tE, t0) - t; vec4 a = nz(p * 2.2), b = nz(p * vec3(17., 5., 17.)); vec3 m = normalize(n - a.yzw * .10 * uWave);
+    float f = fres(sat(-dot(rd, m)), 1. / IOR), sn = smoothstep(.56, .74, n.y - .14 + .6 * a.x + .3 * b.x) * sat(uSnow * 1.8);
+    vec3 tr = exp(-sig() * (th + .25));
+    add = tr * (1. - f) * (1. - exp(-th * 1.9)) * (uSunCol * .09 + uAmb * .26) * (.72 + .85 * smoothstep(0., .5, a.x * .6 + .5 * b.x)) * vec3(.75, .95, 1.) + f * mix(uHor, uZen, .35);
+    add = mix(add, snowLit(m, vec3(.8), 1.), sn); w = tr * (1. - f) * (1. - sn) * .8;
+    dir = normalize(rd - m * .22); if (dir.y < 0.) { dir.y = -dir.y; w *= .35; }
+  } else if (t < 1e8) {
+    vec3 sT = lakeLight(p.xz).rgb; float s = lakeSnow(p.xz, false), f = fres(sat(-rd.y), 1. / IOR); dir.y = -dir.y;
+    vec3 light = uSunCol * sT * (uSun.y * .55 + .05) + uAmb * .7;
+    add = mix(light * vec3(.022, .085, .108), snowLit(vec3(0, 1, 0), sT, 1.), s); w = vec3(f * (1. - s)); haze = 1. - exp(-t * .007);
+  } else open = true;
+  vec3 c = add + w * sky(dir); return haze > .01 ? mix(c, hazeCol(rd), haze) : c;
+}
+</script>
+
+<script id="piece" type="x-shader">
+in vec3 vP; flat in vec3 vN; flat in float vId; out vec4 outColor;
+// ---- inside a piece: absorption, milky scatter lit by the sun through the ice, fracture sheets and bubble sheets ----
+vec3 media(int id, vec3 p, vec3 d, float len, int b, vec3 sunO, out vec3 T) {
+  vec4 c = row(id, 0), ax = row(id, 1), ay = row(id, 2), az = row(id, 3); vec3 s = sig(), col = vec3(0); T = vec3(1);
+  mat3 M = transpose(mat3(ax.xyz, ay.xyz, az.xyz)); vec3 q = M * (p - c.xyz), qd = M * d; float ht = ay.w, sz = az.w;
+  int N = b == 1 ? 3 : 1; float dt = len / float(N), od = 0., mu = dot(d, uSun), g = .55, a0, e; vec3 u, v;
+  float ph = mix(1., (1. - g * g) / pow(1. + g * g - 2. * g * mu, 1.5), .6);
+  if (b < 3) { convex(id, p + d * len * .5, uSun, a0, e, u, v); e = max(e, 0.); } else e = ht * 2.; // how much ice the sun crossed, once a segment
+  vec3 sunIn = uSunCol * sunO * exp(-(s + .5) * e) * ph * .075;
+  for (int k = 0; k < N; k++) {
+    float t = (float(k) + .5) * dt; vec3 l = q + qd * t; float yy = l.y / ht, wisps = nz(vec3(l.x * 2.6, l.y * 6., l.z * 2.6) + ax.w).x * .6 + nz(vec3(l.x * 6.1, l.y * 13., l.z * 6.1) + ax.w).x * .3;
+    float m = (.10 + 2.2 * smoothstep(.45, 1.1, yy + .6 * wisps) + 2.6 * smoothstep(.20, .62, wisps) + .5 * smoothstep(.7, 1., -yy)) * (.42 + .55 * uFrost);
+    vec3 a3 = exp(-s * t - od); od += m * dt; col += a3 * (1. - exp(-m * dt)) * (sunIn + uAmb * exp(-s * (ht - abs(l.y)) * .7) * .30) * vec3(.86, .97, 1.);
+  }
+  T *= exp(-od);
+  if (b <= 2 && uCracks > 0.) for (int k = 0; k < (b == 1 ? 6 : 3); k++) { // fracture sheets: thin gaps of air, near mirrors at a shallow angle
+    vec3 r = cellRnd(ivec3(k, int(ax.w * 97.), 3)), r2 = cellRnd(ivec3(k, int(ax.w * 97.), 8));
+    vec3 h = normalize(vec3(r.x - .5, (r.y - .5) * .9, r.z - .5)); float off = (r2.x - .5) * sz * 1.1, hd = dot(h, qd); if (abs(hd) < .02) continue;
+    float t = (off - dot(h, q)) / hd, pad = .05 * sz / abs(hd); if (t < -pad || t > len + pad) continue;
+    vec3 ctr = (r2.yzx - .5) * vec3(sz, ht, sz) * .9, l = q + qd * t; float R = sz * (.28 + .5 * r.y); if (length(l - ctr) > R * 1.35 + pad) continue; // no noise is read for a sheet the ray misses
+    t += .09 * sz * nz(l * 2.1 + r * 9.).x / hd; if (t < 0. || t > len) continue;
+    l = q + qd * t; vec4 w = nz(l * 6.3 + r * 5.), w2 = nz(l * 21. + r * 5.);
+    float ring = length(l - ctr) / R, mask = smoothstep(1., .72, ring + .22 * w.x + .08 * w2.x) * uCracks; if (mask < .004) continue;
+    float rib = .5 + .5 * sin(ring * 46. + w.x * 7.); // ribs that spread from where it broke
+    vec3 cn = normalize(h + .13 * w.yzw + .06 * w2.yzw + .05 * rib); float gz = sat(1. - abs(dot(cn, qd))), a = sat(mask * mix(.05 + .22 * rib * rib * sat(w.x + .5), .95, gz * gz * gz) + mask * smoothstep(.10, .0, abs(ring + .22 * w.x + .10 * w2.x - .86)) * .55);
+    vec3 wn = ax.xyz * cn.x + ay.xyz * cn.y + az.xyz * cn.z, rf = reflect(d, wn); float rs = sat(dot(rf, uSun));
+    vec3 film = mix(vec3(1), .55 + .75 * cos(6.283 * ((1.1 + 2.2 * (w.x + .5) * (1. - ring)) * abs(dot(cn, qd)) * 1.6 + vec3(0, .33, .67))), .34 * smoothstep(.9, .3, ring));
+    vec3 li = mix(uHor * .55 + uAmb * .15, mix(uHor, uZen, .5) + uAmb * .25, sat(rf.y * .5 + .5)) + uWarm * pow(rs, 6.) * .8 + uSunCol * sunO * (.085 + 1.6 * pow(rs, 50.));
+    col += T * exp(-s * t) * a * li * max(film, 0.); T *= 1. - a;
+  }
+  if (b == 1 && abs(qd.y) > .03 && uBubbles > 0.) for (int k = 0; k < 3; k++) { // bubbles, in the sheets they froze in
+    float t = (ht * (.66 - .55 * float(k)) - q.y) / qd.y; if (t < 0. || t > len) continue;
+    vec3 l = q + qd * t; float cs = .034 + .016 * float(k); ivec2 cc = ivec2(floor(l.xz / cs)); vec3 r = cellRnd(ivec3(cc, 60 + k + int(ax.w * 31.)));
+    vec2 ctr = (vec2(cc) + .5 + (r.xy - .5) * .5) * cs; float w = uPx * length(p - cameraPosition) * .7, rad = cs * (.014 + .25 * pow(r.x, 7.)), dd = length((l.xz - ctr) * vec2(1. + .5 * r.y, 1.)); if (dd > rad + w) continue;
+    float a = smoothstep(rad + w, rad - w, dd) * step(r.z, sat(uBubbles * .8 + nz(vec3(ctr * 2.1, ax.w)).x - .1)) * (.25 + .5 * smoothstep(rad * .35, rad, dd)) * min(1., rad / w);
+    col += T * exp(-s * t) * a * (uAmb * .7 + uSunCol * sunO * .2); T *= 1. - a;
+  }
+  T *= exp(-s * len); return col;
+}
+void main() {
+  int id = int(vId + .5); vec3 p = vP, rd = normalize(p - cameraPosition), nf = vN, n; float dist = length(p - cameraPosition), e, fine = smoothstep(8., 2., dist); bool slab = id < uSlabs; gSoft = uPx * dist;
+  n = surfN(id, p, nf, fine, e); if (dot(n, rd) > -.02) n = normalize(n - rd * (dot(n, rd) + .04));
+  vec3 sunO = sunThrough(p + nf * .002, uSun, id, uSlabs); vec4 a = nz(p * 4.3), b = nz(p * 15.), g = nz(p * 43.);
+  float up = smoothstep(.56, .74, n.y - .14 + .62 * a.x + .30 * b.x + .16 * g.x) * sat(uSnow * 1.8);
+  float fr = sat(e * (.35 + .5 * b.x) + smoothstep(.15, .9, a.x + .5 * b.x + .25 * g.x) * .55 + smoothstep(.34, .0, p.y + .12 * a.x) * .35) * uFrost;
+  float self = smoothstep(-.1, .35, dot(nf, uSun)), cov = max(up, fr * .8);
+  vec3 L = cov * (snowNear(p, normalize(n - a.yzw * .16 - b.yzw * .12 - g.yzw * .07), rd, dist, sunO * self, .9) + (1. - self) * uSunCol * sunO * .10 * vec3(.55, .9, 1.) * fr);
+  float f = fres(sat(-dot(rd, n)), 1. / IOR); bool open; vec3 cd = reflect(rd, n), cw = vec3((1. - cov) * f), T = vec3((1. - cov) * (1. - f)), d = refract(rd, n, 1. / IOR), pos = p;
+  // what the near face mirrors. Only the sky and the sun, unless the mirror is strong enough to show more
+  if (f > .12 && cov < .8) { vec3 w = world(p, cd, id, open); L += cw * (open ? w + uSunCol * sunLobe(cd) : w); } else { cd.y = abs(cd.y); L += cw * (sky(cd) + uSunCol * sunLobe(cd)); }
+  int last = slab ? 4 : 2;
+  for (int k = 1; k <= last; k++) {
+    if (max(T.y, T.z) < .05) break; // too faint to see
+    float tN, len; vec3 x, nF; if (!convex(id, pos, d, tN, len, x, nF)) break; len = max(len, 1e-4); bool foot = false;
+    if (d.y < 0.) { float tl = -pos.y / d.y; if (tl < len) { len = max(tl, 0.); foot = true; } }
+    vec3 tr, in_ = media(id, pos, d, len, k, sunO, tr); L += T * in_; T *= tr; pos += d * len;
+    if (foot) { float m = smoothstep(-.1, .55, .55 * nz(vec3(pos.xz * 2.1, 3.)).x + .35 * nz(vec3(pos.xz * 17., 1.)).x); L += T * (uAmb * .6 + uSunCol * .07) * mix(vec3(.012, .085, .115), vec3(.34, .55, .62), m * .6); T = vec3(0); break; }
+    float e2; vec3 n2 = surfN(id, pos, nF, k == 1 ? fine : 0., e2); if (dot(n2, d) < .02) n2 = normalize(n2 + d * (.04 - dot(n2, d)));
+    // frost on the far face, lit from outside and seen through the ice
+    vec4 fa = nz(pos * 4.3), fb = nz(pos * 15.); float cv = sat(max(smoothstep(.56, .74, nF.y - .14 + .62 * fa.x + .30 * fb.x) * sat(uSnow * 1.8), (e2 * .5 + smoothstep(.2, .9, fa.x + .5 * fb.x) * .5) * uFrost));
+    L += T * cv * (uAmb * .55 + uSunCol * sunO * (.05 + .30 * sat(dot(nF, uSun)))); T *= 1. - cv;
+    float R = fres(sat(dot(d, n2)), IOR);
+    if (R < .9999) { // at the very edge of total reflection, refract() may return no direction at all
+      vec3 w = world(pos, refract(d, -n2, IOR), id, open);
+      if (open) for (int c = 0; c < 3; c++) { vec3 q = refract(d, -n2, IOR + (float(c) - 1.) * .016 * uDisp); w[c] += q == vec3(0) ? 0. : uSunCol[c] * sunLobe(q); } // each colour bends a little differently
+      L += T * (1. - R) * w;
+    }
+    T *= R; d = reflect(d, n2); pos -= nF * 1e-4;
+  }
+  L += T * (uAmb * vec3(.16, .46, .54) + uHor * vec3(.05, .16, .18)); // the light still bouncing when we stop following it
+  outColor = finish(mix(L, hazeCol(rd), 1. - exp(-dist * .007)));
+}
+</script>
+
+<script id="lake" type="x-shader">
+in vec3 vP; out vec4 outColor;
+uniform vec4 uCrackA[24]; uniform vec3 uCrackB[24]; // each crack: its heading and a point on it; its lean, its own number, its length
+// ---- inside the lake ----
+vec3 lakeBody(vec3 p, vec3 d, vec3 light, float px) {
+  float len = 1.05 / max(-d.y, .06); vec3 lit = light * 1.7, col = vec3(0), T = vec3(1), s = sig(); // gas and cracks gather light from every side
+  if (uBubbles > 0. && px < .03) for (int m = 0; m < 2; m++) { // flat discs of gas frozen one below another, so they stack and slide past each other as you move
+    float cs = m == 0 ? .50 : .12; if (px > cs * .05) continue;
+    for (int k = 0; k < 9; k++) {
+      float fk = float(k), yk = -.035 - fk * .08 - .012 * sin(fk * 2.3), t = yk / d.y; if (t > len) break;
+      vec2 q = p.xz + d.xz * t; ivec2 c = ivec2(floor(q / cs)); vec3 r2 = cellRnd(ivec3(c, 31 + k * 2 + m)); if (r2.z > (m == 0 ? .76 : .45)) continue;
+      vec3 r = cellRnd(ivec3(c, 11 + m)); vec2 ctr = (vec2(c) + .5 + (r.xy - .5) * .36 + (r2.xy - .5) * .12) * cs, to = q - ctr; float rad = cs * (.05 + .29 * r2.x * (.25 + .75 * r.x * r.x)), w = px + .003, l = length(to);
+      if (l > rad * 1.35 + w) continue; // nearly every cell stops here, before any noise is read
+      float patchy = nz(vec3(ctr * .33, 7.7)).x + .5 * nz(vec3(ctr * .9, 2.2)).x; if (r.z > sat(uBubbles * .75 + patchy * .9 - .12)) continue;
+      l *= 1. + .20 * nz(vec3(q * 9., r.x * 8.)).x; float disc = smoothstep(rad + w, rad - w, l); if (disc < .003) continue;
+      to /= rad; float rim = smoothstep(rad * .55, rad, l), a = disc * mix(.50, .88, rim), sh = .62 + .34 * dot(to, normalize(uSun.xz)) * rim + .25 * smoothstep(.5, 0., length(to + .35 * normalize(uSun.xz)));
+      col += T * a * sh * lit * exp(-s * (t - yk) * .72) * vec3(.86, .96, 1.); T *= 1. - a;
+    }
+  }
+  if (uCracks > 0. && px < .05) for (int k = 0; k < 24; k++) { // curtains hanging from the long lines on the surface, each with its own wander
+    vec4 A = uCrackA[k]; vec2 o = A.zw, dir = A.xy, nr = vec2(-dir.y, dir.x); float lean = uCrackB[k].x, v0 = dot(p.xz - o, nr), vd = dot(nr, d.xz) + lean * d.y, v1 = v0 + vd * len;
+    if (min(v0, v1) > .36 || max(v0, v1) < -.36) continue; // the ray stays on one side: skip before any noise
+    vec3 r = vec3(0, 0, uCrackB[k].y), r2 = vec3(0, 0, uCrackB[k].z); bool big = k < 9; float u = dot(p.xz - o, dir); if (!big && abs(u) > 1.9 * r2.z + .9 + len) continue;
+    float t = 0., res = 1.; vec3 x = p;
+    for (int j = 0; j < 3; j++) {
+      x = p + d * t; u = dot(x.xz - o, dir);
+      res = dot(x.xz - o, nr) + lean * x.y + .42 * nz(vec3(u * .33, r.z * 8., 1.)).x + .10 * nz(vec3(u * 1.7, r.z * 8., 4.)).x + .03 * nz(vec3(u * 5., x.y * 3.5, r.z * 8.)).x;
+      if (j == 0) { // the line on the surface itself
+        float ext = big ? 1. : smoothstep(1.9 * r2.z + .7, 1.3 * r2.z + .3, abs(u)), w = (big ? .0048 : .0026) * (.5 + sat(nz(vec3(u * 2.3, 3., r.z * 9.)).x + .5)), ln = ext * uCracks * min(w / px * 1.2, 1.) * smoothstep(w + px, w * .2, abs(res));
+        col += T * ln * .8 * lit * vec3(.88, .96, 1.); T *= 1. - ln * .8;
+      }
+      t -= res / (abs(vd) < .05 ? .05 * (vd < 0. ? -1. : 1.) : vd); if (t < 0. || t > len) break;
+    }
+    if (t < 0. || t > len || abs(res) > .05) continue;
+    float dep = -x.y, ext = big ? 1. : smoothstep(1.9 * r2.z + .7, 1.3 * r2.z + .3, abs(u)), reach = (big ? .72 : .36) * (.45 + .75 * sat(nz(vec3(u * .8, r.z * 8., 6.)).x + .5)); if (ext < .01 || dep > reach + .12) continue;
+    float tex = nz(vec3(u * 3.1, dep * 7., r.z * 9.)).x + .6 * nz(vec3(u * 13., dep * 4., r.z * 9.)).x, mask = ext * smoothstep(reach, reach * .35, dep + .10 * tex) * sat(.42 + .55 * tex);
+    vec3 cn = normalize(vec3(nr.x, lean, nr.y) + .25 * nz(vec3(u * 5., dep * 5., r.z * 7.)).yzw); float a = sat(mask * mix(.34, .95, sq(1. - abs(dot(d, cn)))) * uCracks);
+    col += T * a * lit * exp(-s * (t + dep) * .75) * vec3(.78, .95, 1.) * (.62 + .6 * sat(tex)); T *= 1. - a;
+  }
+  vec3 body = vec3(.008, .070, .100) * (1. + .5 * nz(vec3(p.xz * .5 + d.xz * .5, 2.)).x); // the ice itself, faintly milky, over black water
+  return col + T * light * (body * (1. - exp(-s.yyy * len * 1.6)) + vec3(.002, .012, .018));
+}
+void main() {
+  vec3 p = vP, v = p - cameraPosition, rd; float t = length(v); rd = v / t; vec4 bake = lakeLight(p.xz); vec3 sunO = bake.rgb; float near = bake.a, fade = exp(-t * .06), haze = 1. - exp(-t * .007);
+  float sn = lakeSnow(p.xz, t < 25.);
+  if (near < .5) sn = max(sn, smoothstep(.20, .0, near + .16 * nz(p * 3.1).x + .05 * nz(p * 13.).x - .02) * sat(uSnow * 2.2)); // drift round the foot of each piece
+  vec4 a = nz(vec3(p.x * .9, 1.3, p.z * .9)), b = nz(vec3(p.x * 4.7, 2.3, p.z * 4.7)), g = nz(vec3(p.x * 2.1 + p.z, 4., p.z * 6.3));
+  vec3 n = normalize(vec3(0, 1, 0) - uWave * vec3(a.y * .011 + b.y * .007, 0, a.w * .011 + b.w * .007) * (.25 + .75 * fade));
+  float ao = mix(.35, 1., smoothstep(-.02, .42, near)), f = fres(sat(-dot(rd, n)), 1. / IOR); sn = max(sn, .16 * sat(uFrost) * smoothstep(-.1, .7, b.x + a.x * .8 + g.x * .4));
+  vec3 light = uSunCol * sunO * (uSun.y * .9 + .07) + uAmb * 1.05 * ao, L = vec3(0);
+  if (sn < .98) {
+    L = (1. - sn) * (1. - f) * lakeBody(p, refract(rd, n, 1. / IOR), light, t * uPx);
+    vec3 cd = normalize(reflect(rd, n)); cd.y = abs(cd.y); bool open; vec3 w = world(p + vec3(0, .0005, 0), cd, -1, open); L += (1. - sn) * f * (open ? w + uSunCol * sunLobe(cd) : w);
+  }
+  if (sn > .01) { vec3 ns = normalize(vec3(0, 1, 0) - vec3(g.y * .22, 0, g.w * .30) * (.3 + .7 * fade)); L += sn * snowNear(p, ns, rd, t, sunO, ao); }
+  outColor = finish(mix(L, hazeCol(rd), haze));
+}
+</script>
+
+<script id="skyParts" type="x-shader">
+// Clouds, aurora and glow: smooth, so they are baked. The mountains are baked for reflections, and drawn live and sharp behind everything.
+uniform float uAurora, uCloud;
+vec3 air(vec3 d) {
+  float y = max(d.y, 0.), mu = dot(d, uSun), az = sunSide(d);
+  vec3 c = mix(mix(uHor, uWarm * .42, pow(az, 4.) * .7), uZen, 1. - exp(-y * 4.6));
+  c += uWarm * (pow(az, 12.) * exp(-y * 9.) * .25 + pow(max(mu, 0.), 14.) * .16 + pow(max(mu, 0.), 110.) * .8) + uBelt * sq(1. - az) * exp(-sq((y - .13) / .1));
+  c += uSunCol * (exp((mu - 1.) / 1.6e-3) * .40 + exp((mu - 1.) / 1.2e-2) * .035); // the glare round the sun, painted here so no bloom pass is needed
+  vec2 q = d.xz / (y + .16); float cl = nz(vec3(q.x * .7 + q.y * .3, 2.3, q.y * 2.1)).x + .5 * nz(vec3(q.x * 1.9, 5.1, q.y * 5.3 + q.x)).x + .25 * nz(vec3(q.x * 4.1, 1.1, q.y * 11.)).x; // thin cloud, drawn out by the wind
+  cl = smoothstep(.05, .95, cl) * smoothstep(.02, .22, y) * uCloud; c = mix(c, uAmb * .9 + uWarm * (.25 + 1.6 * pow(max(mu, 0.), 5.)), cl * .7);
+  if (uAurora > 0.) for (int i = 0; i < 64; i++) { // curtains: many thin layers up the same ribbon smear into rays
+    float u = (float(i) + .5) / 64.; vec2 a = d.xz / (y + .10) * (1. + u * .85) * .42, wq = a + .55 * nz(vec3(a * .6, 1.)).xy;
+    float w = nz(vec3(wq.x * .8 + 1.3, 3.7, wq.y * .8)).x, rays = .35 + 1.1 * sat(nz(vec3(a * 6.5, 2.)).x + .45 * nz(vec3(a * 15., 5.)).x + .4);
+    c += exp(-abs(w) * 26.) * rays * mix(vec3(.06, 1., .46), vec3(.50, .12, .95), smoothstep(.25, 1., u)) * exp(-u * 2.3) * smoothstep(-.02, .06, u) * .072 * uAurora * smoothstep(.02, .16, y);
+  }
+  return c;
+}
+vec3 mountains(vec3 d, vec3 c, float soft) { // two snow ranges round the horizon, the far one paler
+  vec2 h = normalize(d.xz + 1e-5); float e = d.y / length(d.xz); if (e > .24) return c;
+  for (int i = 0; i < 2; i++) {
+    float k = float(i); vec3 p = vec3(h * (2.6 + 1.7 * k), 4.2 + k * 3.);
+    float r = .5 + .5 * nz(p).x; r += .34 * (1. - 2. * abs(nz(p * 2.3).x)) + .15 * (1. - 2. * abs(nz(p * 5.1).x)) + .06 * nz(p * 13.).x;
+    float top = mix(.115, .052, k) * r, K = mix(26., 40., k);
+    vec2 tg = vec2(-h.y, h.x); float side = sign(dot(tg, uSun.xz));
+    vec3 mp = vec3(h * K, e * K * .62); mp += .55 * nz(mp * .45).yzw; vec4 g = nz(mp), g2 = nz(mp * 2.7), g3 = nz(mp * 7.3);
+    float slope = dot(tg, g.yz + .75 * g2.yz + .45 * g3.yz) * side, lit = smoothstep(-.9, 1.1, slope);
+    vec3 m = mix(vec3(.07, .085, .12), vec3(.86, .91, .98), smoothstep(-.30, .12, g.x + .6 * g2.x + .4 * g3.x + (e / top - .42) * .9)) * (uAmb * .42 + uSunCol * .20 * lit * lit);
+    m = mix(m, hazeCol(d), mix(.52, .26, k) + .35 * smoothstep(.03, 0., e));
+    c = mix(c, m, smoothstep(top + soft, top - soft, e));
+  }
+  return c;
+}
+</script>
+
+<script id="bakeSky" type="x-shader">
+in vec2 vUv; out vec4 outColor; uniform float uWith;
+void main() { float el = vUv.y * vUv.y * PI * .5, a = vUv.x * 2. * PI; vec3 d = vec3(cos(a) * cos(el), sin(el), sin(a) * cos(el)), c = air(d); outColor = vec4(uWith > .5 ? mountains(d, c, .002) : c, 1.); }
+</script>
+
+<script id="bakeLake" type="x-shader">
+in vec2 vUv; out vec4 outColor;
+void main() {
+  vec3 p = vec3(uLakeBox.x + vUv.x / uLakeBox.z, .003, uLakeBox.y + vUv.y / uLakeBox.w), T = vec3(0); vec3 sx = normalize(cross(uSun, vec3(0, 1, 0))), sy = cross(sx, uSun); float near = 9.;
+  for (int k = 0; k < 4; k++) { float a = float(k) * 1.5708 + .6; T += .25 * sunThrough(p, normalize(uSun + (sx * cos(a) + sy * sin(a)) * .009), -1, uCount); }
+  for (int i = 0; i < uCount; i++) { vec3 o = p - uBall[i].xyz; if (dot(o, o) > sq(uBall[i].w + .6)) continue;
+    vec4 c = row(i, 0); o = p - c.xyz; float m = -9.; for (int j = 0; j < int(c.w); j++) { vec4 P = row(i, 4 + j); m = max(m, dot(P.xyz, o) - P.w); } near = min(near, m); }
+  outColor = vec4(T, near);
+}
+</script>
+
+<script id="back" type="x-shader">
+in vec3 vDir; out vec4 outColor; uniform sampler2D tAir;
+void main() {
+  vec3 d = normalize(vDir); if (d.y < 0.) { outColor = finish(hazeCol(d)); return; }
+  vec3 c = textureLod(tAir, panoUv(d), 0.).rgb + uSunCol * sunLobe(d) * .8;
+  if (uAurora > 0.) { vec2 g = vec2(atan(d.z, d.x), d.y) * 210., f = fract(g) - .5; vec3 r = cellRnd(ivec3(floor(g), 7)); c += step(.985, r.z) * smoothstep(.16, 0., length(f - (r.xy - .5) * .6)) * vec3(.7, .85, 1.) * r.x * r.x * 2. * uAurora; }
+  outColor = finish(mountains(d, c, uPx * .8));
+}
+</script>
+
+<script>
+(function () {
+const $ = (id) => document.getElementById(id);
+const headless = navigator.webdriver === true;
+let renderer;
+try { renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' }); } catch (e) { renderer = null; }
+const gl = renderer && renderer.getContext();
+if (!renderer || !renderer.capabilities.isWebGL2 || !(gl.getExtension('EXT_color_buffer_float') || gl.getExtension('EXT_color_buffer_half_float'))) {
+  $('wait').textContent = 'This page needs WebGL 2 with float render targets, which this browser does not offer.'; window.MOCKUP_READY = true; return;
+}
+$('stage').append(renderer.domElement);
+renderer.domElement.tabIndex = 0;
+renderer.domElement.setAttribute('aria-label', 'Broken ice slabs on a frozen lake. Drag to orbit, scroll or pinch to zoom.');
+
+const rng = (a) => () => { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
+
+// ---- noise: gradient noise with its gradient, tiling every 8 cells, 64 texels a side ----
+function noiseTexture() {
+  const P = 8, N = 64, r = rng(7), G = new Float32Array(P * P * P * 3);
+  for (let i = 0; i < P * P * P; i++) { const z = r() * 2 - 1, a = r() * 6.2831853, s = Math.sqrt(1 - z * z); G.set([s * Math.cos(a), s * Math.sin(a), z], i * 3); }
+  const out = new Uint16Array(N * N * N * 4), half = THREE.DataUtils.toHalfFloat, f = (t) => t * t * t * (t * (t * 6 - 15) + 10), df = (t) => 30 * t * t * (t * (t - 2) + 1);
+  let o = 0;
+  for (let k = 0; k < N; k++) for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
+    const p = [(i + .5) * P / N, (j + .5) * P / N, (k + .5) * P / N], c = p.map(Math.floor), t = p.map((v, a) => v - c[a]), w = t.map(f), dw = t.map(df);
+    let v = 0, gx = 0, gy = 0, gz = 0;
+    for (let q = 0; q < 8; q++) {
+      const a = q & 1, b = q >> 1 & 1, e = q >> 2, g = (((c[2] + e) % P) * P * P + ((c[1] + b) % P) * P + (c[0] + a) % P) * 3;
+      const n = G[g] * (t[0] - a) + G[g + 1] * (t[1] - b) + G[g + 2] * (t[2] - e);
+      const wx = a ? w[0] : 1 - w[0], wy = b ? w[1] : 1 - w[1], wz = e ? w[2] : 1 - w[2], W = wx * wy * wz;
+      v += W * n; gx += W * G[g] + (a ? 1 : -1) * dw[0] * wy * wz * n; gy += W * G[g + 1] + (b ? 1 : -1) * dw[1] * wx * wz * n; gz += W * G[g + 2] + (e ? 1 : -1) * dw[2] * wx * wy * n;
+    }
+    for (const x of [v, gx, gy, gz]) out[o++] = half(x * 1.5);
+  }
+  const T = new THREE.Data3DTexture(out, N, N, N); T.format = THREE.RGBAFormat; T.type = THREE.HalfFloatType;
+  T.minFilter = T.magFilter = THREE.LinearFilter; T.wrapS = T.wrapT = T.wrapR = THREE.RepeatWrapping; T.unpackAlignment = 1; T.needsUpdate = true; return T;
+}
+
+// ---- the pieces: [x, z, heading deg, lean from flat deg, roll deg, half width, half length, half thickness] in metres ----
+const ROWS = [
+  [-.15, .05, 12, 78, 9, .74, 1.34, .155], [-1.28, -.28, -24, 64, -13, .66, .98, .14], [.98, -.30, 34, 69, -8, .62, .92, .17],
+  [1.95, .22, -16, 47, 12, .70, .86, .15], [-2.25, .18, 20, 41, 6, .74, .90, .15], [.42, .78, 58, 29, 16, .48, .60, .13],
+  [-.92, .72, -48, 24, -10, .52, .58, .12], [2.98, -.35, 42, 33, -7, .60, .72, .14], [-3.25, -.42, -36, 54, 10, .52, .74, .13],
+  [.25, -1.05, -8, 57, -14, .82, .95, .16], [-2.0, -1.25, 66, 38, 9, .66, .72, .14], [1.72, -1.28, -62, 60, 5, .56, .80, .15],
+];
+const MAXP = 18, MAXS = 64;
+const shapeData = new Float32Array((4 + MAXP) * MAXS * 4), tShape = new THREE.DataTexture(shapeData, 4 + MAXP, MAXS, THREE.RGBAFormat, THREE.FloatType);
+const balls = Array.from({ length: MAXS }, () => new THREE.Vector4()), bMin = new THREE.Vector3(), bMax = new THREE.Vector3(); let count = 0, slabs = 0;
+const pieceGeo = new THREE.BufferGeometry(); let vPos = [], vNor = [], vId = [];
+
+// One convex piece: its planes for the shader, and its faces as triangles, so the GPU finds the first hit for free.
+function addPiece(pos, quat, planes, ht, size, seed) { // planes are local [nx, ny, nz, d]; faces that never show are dropped
+  const P = planes.map((a) => { const l = Math.hypot(a[0], a[1], a[2]); return a.map((v) => v / l); }), used = new Set(), box = new THREE.Box3(), pts = [];
+  for (let i = 0; i < P.length; i++) for (let j = i + 1; j < P.length; j++) for (let k = j + 1; k < P.length; k++) {
+    const m = new THREE.Matrix3().set(...P[i].slice(0, 3), ...P[j].slice(0, 3), ...P[k].slice(0, 3)); if (Math.abs(m.determinant()) < 1e-5) continue;
+    const v = new THREE.Vector3(P[i][3], P[j][3], P[k][3]).applyMatrix3(m.invert());
+    if (P.every((q) => q[0] * v.x + q[1] * v.y + q[2] * v.z <= q[3] + 1e-5)) { used.add(i).add(j).add(k); pts.push(v); }
+  }
+  const at = new THREE.Vector3(...pos), w = pts.map((v) => v.clone().applyQuaternion(quat).add(at)); w.forEach((v) => box.expandByPoint(v));
+  const c = box.getCenter(new THREE.Vector3()), R = Math.max(...w.map((v) => v.distanceTo(c))), row = count * (4 + MAXP) * 4, kept = [...used].sort((a, b) => a - b).slice(0, MAXP);
+  const put = (col, v, x) => shapeData.set([v.x, v.y, v.z, x], row + col * 4), axis = (x, y, z) => new THREE.Vector3(x, y, z).applyQuaternion(quat);
+  put(0, at, kept.length); put(1, axis(1, 0, 0), seed); put(2, axis(0, 1, 0), ht); put(3, axis(0, 0, 1), size);
+  kept.forEach((i, n) => {
+    const nr = axis(P[i][0], P[i][1], P[i][2]), f = []; put(4 + n, nr, P[i][3]);
+    pts.forEach((v, k) => { if (Math.abs(P[i][0] * v.x + P[i][1] * v.y + P[i][2] * v.z - P[i][3]) < 1e-4 && !f.some((q) => q.distanceTo(w[k]) < 1e-5)) f.push(w[k]); });
+    if (f.length < 3) return;
+    const m = f.reduce((a, v) => a.add(v), new THREE.Vector3()).divideScalar(f.length), a = f[0].clone().sub(m).normalize(), b = new THREE.Vector3().crossVectors(nr, a), ang = (v) => Math.atan2(v.clone().sub(m).dot(b), v.clone().sub(m).dot(a)); f.sort((p, q) => ang(p) - ang(q));
+    for (let k = 1; k + 1 < f.length; k++) for (const v of [f[0], f[k], f[k + 1]]) { vPos.push(v.x, v.y, v.z); vNor.push(nr.x, nr.y, nr.z); vId.push(count); }
+  });
+  balls[count].set(c.x, c.y, c.z, R * 1.001); bMin.min(box.min); bMax.max(box.max); count++;
+}
+function buildIce(seed) {
+  const r = rng(seed), q = new THREE.Quaternion(), e = new THREE.Euler(), rad = Math.PI / 180; count = 0; bMin.setScalar(1e9); bMax.setScalar(-1e9); shapeData.fill(0); vPos = []; vNor = []; vId = [];
+  for (const [x, z, yaw, lean, roll, hw, hl, ht] of ROWS) {
+    const planes = [[(r() - .5) * .07, 1, (r() - .5) * .07, ht], [(r() - .5) * .07, -1, (r() - .5) * .07, ht]], n = 5 + Math.floor(r() * 2), a0 = r() * 6.28;
+    for (let i = 0; i < n; i++) { const a = a0 + (i + (r() - .5) * .8) / n * 6.2832, c = Math.cos(a), s = Math.sin(a); planes.push([c, (r() - .5) * .55, s, Math.hypot(c * hw, s * hl) * (.66 + .42 * r())]); }
+    { const k = (r() < .5 ? -1 : 1), a = .9 + 1.3 * r(), b = .05 + .3 * r(), l = (v, w) => Math.hypot(v * hw, hl) * w; planes.push([k * a, (r() - .5) * .5, -1, l(a, .62 + .16 * r())], [-k * b, (r() - .5) * .5, -1, l(b, .92 + .16 * r())]); } // a broken peak, never a round top
+    for (let i = 0; i < 4; i++) { const a = r() * 6.2832, c = Math.cos(a), s = Math.sin(a), y = (r() < .5 ? -1 : 1) * (.5 + r() * 1.1), l = Math.hypot(1, y); planes.push([c, y, s, (Math.hypot(c * hw, s * hl) * (.83 + .1 * r()) + Math.abs(y) * ht * (.55 + .35 * r()))]); }
+    e.set(lean * rad, yaw * rad, roll * rad, 'YXZ'); q.setFromEuler(e);
+    const at = V(x, Math.sin(lean * rad) * hl * .74, z), sd = r() * 8; addPiece(at.toArray(), q.clone(), planes, ht, Math.max(hw, hl), sd);
+    if (count < 12 && hl > .8) { // a thinner layer split off its face, the way lake ice parts along its winters
+      const h2 = ht * (.28 + .2 * r()), k = r() < .5 ? -1 : 1, off = V((r() - .5) * .2, k * (ht + h2 - .006), .10 + .25 * r()).applyQuaternion(q);
+      const p2 = planes.slice(2).map((p) => [p[0], p[1], p[2], p[3] * (.70 + .26 * r())]); addPiece(at.add(off).toArray(), q.clone(), [[0, 1, 0, h2], [0, -1, 0, h2], ...p2], h2, Math.max(hw, hl), sd + 3);
+    }
+  }
+  slabs = count;
+  for (let i = 0; i < 40; i++) { // rubble, thickest at the ridge's foot
+    const big = i < 9, s = big ? .13 + .12 * r() : .03 + .07 * r() * r() + .02 * r(), x = (r() + r() - 1) * 3.9, z = .25 + (r() + r() - 1) * (big ? 1.5 : 2.3), planes = [];
+    for (let k = 0; k < 11; k++) { const y = r() * 2 - 1, a = r() * 6.2832, h = Math.sqrt(1 - y * y); planes.push([h * Math.cos(a), y, h * Math.sin(a), s * (.62 + .4 * r())]); }
+    for (const a of [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]) planes.push([...a, s * (1 + .5 * r())]);
+    e.set(r() * 6.28, r() * 6.28, r() * 6.28); addPiece([x, s * .42, z], q.setFromEuler(e).clone(), planes, s, s, r() * 8);
+  }
+  tShape.needsUpdate = true;
+  pieceGeo.setAttribute('position', new THREE.Float32BufferAttribute(vPos, 3)); pieceGeo.setAttribute('face', new THREE.Float32BufferAttribute(vNor, 3)); pieceGeo.setAttribute('piece', new THREE.Float32BufferAttribute(vId, 1));
+}
+
+// ---- looks ----
+const V = (...a) => new THREE.Vector3(...a), sunAt = (az, el) => { const a = az * Math.PI / 180, e = el * Math.PI / 180; return V(Math.sin(a) * Math.cos(e), Math.sin(e), -Math.cos(a) * Math.cos(e)); };
+const LIGHTS = {
+  'Low sun': { az: -24, el: 9, sun: V(7.6, 4.1, 1.85), amb: V(.22, .36, .62), hor: V(.27, .33, .44), zen: V(.022, .088, .25), warm: V(1.45, .60, .16), belt: V(.10, .035, .07), aurora: 0, cloud: .8, ev: 1.0 },
+  'Noon': { az: 38, el: 34, sun: V(5.2, 4.9, 4.4), amb: V(.34, .54, .86), hor: V(.46, .68, .96), zen: V(.022, .12, .46), warm: V(.30, .28, .24), belt: V(0, 0, 0), aurora: 0, cloud: .7, ev: .62 },
+  'Blue hour': { az: -30, el: 3.5, sun: V(1.15, .50, .36), amb: V(.11, .20, .42), hor: V(.13, .19, .34), zen: V(.010, .042, .15), warm: V(.80, .24, .10), belt: V(.07, .03, .08), aurora: 0, cloud: .9, ev: 1.9 },
+  'Aurora': { az: -38, el: 26, sun: V(.62, .78, 1.0), amb: V(.05, .15, .15), hor: V(.035, .085, .10), zen: V(.006, .014, .034), warm: V(.02, .035, .05), belt: V(0, 0, 0), aurora: 1, cloud: .15, ev: 2.5 },
+};
+const SLIDERS = { clarity: ['Clarity', .35, 3, 1], cracks: ['Cracks', 0, 1, .8], bubbles: ['Bubbles', 0, 1, .5], frost: ['Frost', 0, 1.5, .6], snow: ['Snow', 0, 1, .45],
+  wave: ['Waves', 0, 2.5, 1], disp: ['Rainbow', 0, 4, 1.4], sun: ['Sun round', -180, 180, -24], high: ['Sun height', 2, 60, 9], ev: ['Exposure', .3, 4, 1], res: ['Resolution', .5, 1.5, 1] };
+const S = {}; for (const k in SLIDERS) S[k] = SLIDERS[k][3];
+
+const half = (w, h) => { const t = new THREE.WebGLRenderTarget(w, h, { type: THREE.HalfFloatType, format: THREE.RGBAFormat, depthBuffer: false }); t.texture.wrapS = THREE.RepeatWrapping; return t; };
+const skyT = half(2048, 384), airT = half(1536, 384), lakeT = half(1024, 1024); lakeT.texture.wrapS = THREE.ClampToEdgeWrapping;
+// The lake's long cracks, worked out once here instead of in every pixel: 9 that cross the view, then 15 short ones.
+const crackA = [], crackB = []; { const r = rng(4); for (let k = 0; k < 24; k++) { const big = k < 9, a = (big ? .25 : 1.1) + r() * Math.PI; crackA.push(new THREE.Vector4(Math.cos(a), Math.sin(a), (r() - .5) * (big ? 9 : 8) + .3, (r() - .5) * (big ? 10 : 9) + 1.6)); crackB.push(V((r() - .5) * .7, r(), r())); } }
+const U = { uCrackA: { value: crackA }, uCrackB: { value: crackB }, tShape: { value: tShape }, tNoise: { value: noiseTexture() }, tSky: { value: skyT.texture }, tAir: { value: airT.texture }, tLake: { value: lakeT.texture }, uLakeBox: { value: new THREE.Vector4() }, uCount: { value: 0 }, uSlabs: { value: 0 }, uWith: { value: 0 },
+  uBall: { value: balls }, uMin: { value: bMin }, uMax: { value: bMax } };
+for (const k of ['uSun', 'uSunCol', 'uAmb', 'uHor', 'uZen', 'uWarm', 'uBelt']) U[k] = { value: V(0, 0, 0) };
+for (const k of ['uAurora', 'uCloud', 'uClarity', 'uCracks', 'uBubbles', 'uFrost', 'uSnow', 'uDisp', 'uWave', 'uEv', 'uPx']) U[k] = { value: 0 };
+
+// ---- the scene: pieces (depth first, so only what shows is shaded), then the lake, then the sky behind both ----
+const text = (...ids) => ids.map((i) => $(i).textContent.trim()).join('\n\n');
+const mat = (vertexShader, fragmentShader, more) => new THREE.ShaderMaterial(Object.assign({ glslVersion: THREE.GLSL3, vertexShader, fragmentShader, uniforms: U }, more));
+const AT = 'gl_Position = projectionMatrix * viewMatrix * vec4(position, 1.);';
+const pieceM = mat(`invariant gl_Position; in vec3 face; in float piece; out vec3 vP; flat out vec3 vN; flat out float vId; void main(){ vP = position; vN = face; vId = piece; ${AT} }`, text('ice', 'piece'));
+const depthM = mat(`invariant gl_Position; void main(){ ${AT} }`, 'precision highp float; out vec4 o; void main(){ o = vec4(0); }', { colorWrite: false });
+const lakeM = mat(`out vec3 vP; void main(){ vP = position; ${AT} }`, text('ice', 'lake'));
+const backM = mat('out vec3 vDir; void main(){ gl_Position = vec4(position.xy, 1., 1.); vec4 v = inverse(projectionMatrix) * vec4(position.xy, 1., 1.); vDir = transpose(mat3(viewMatrix)) * (v.xyz / v.w); }', text('ice', 'skyParts', 'back'), { depthWrite: false });
+const tri = new THREE.BufferGeometry(); tri.setAttribute('position', new THREE.Float32BufferAttribute([-1, -1, 0, 3, -1, 0, -1, 3, 0], 3));
+const plane = new THREE.BufferGeometry(), F = 4000; plane.setAttribute('position', new THREE.Float32BufferAttribute([-F, 0, -F, -F, 0, F, F, 0, F, -F, 0, -F, F, 0, F, F, 0, -F], 3));
+const scene = new THREE.Scene(); [[pieceGeo, depthM], [pieceGeo, pieceM], [plane, lakeM], [tri, backM]].forEach(([g, m], i) => { const q = new THREE.Mesh(g, m); q.frustumCulled = false; q.renderOrder = i; scene.add(q); });
+const flat = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1), bakeMesh = new THREE.Mesh(tri, null), bakeScene = new THREE.Scene(); bakeMesh.frustumCulled = false; bakeScene.add(bakeMesh);
+const FULL = 'out vec2 vUv; void main(){ vUv = position.xy * .5 + .5; gl_Position = vec4(position.xy, 0., 1.); }', off = { depthTest: false, depthWrite: false };
+const skyBake = mat(FULL, text('ice', 'skyParts', 'bakeSky'), off), lakeBake = mat(FULL, text('ice', 'bakeLake'), off);
+
+// ---- the bakes: run when the sun, the light or the ice changes, never for a camera move ----
+let skyOld = true, lakeOld = true;
+function bake() {
+  const run = (m, t) => { bakeMesh.material = m; renderer.setRenderTarget(t); renderer.render(bakeScene, flat); renderer.setRenderTarget(null); }, held = { s: U.tSky.value, l: U.tLake.value, a: U.tAir.value };
+  U.tSky.value = U.tLake.value = U.tAir.value = null; // a pass may not read what it writes
+  if (skyOld) { U.uWith.value = 0; run(skyBake, airT); U.uWith.value = 1; run(skyBake, skyT); }
+  if (lakeOld) { // cover the ridge and the shadow it throws, which runs long at a low sun
+    const s = U.uSun.value, k = Math.min(9, bMax.y / Math.max(s.y, .02)), x0 = bMin.x - .8 - Math.max(0, s.x * k), x1 = bMax.x + .8 + Math.max(0, -s.x * k), z0 = bMin.z - .8 - Math.max(0, s.z * k), z1 = bMax.z + .8 + Math.max(0, -s.z * k);
+    U.uLakeBox.value.set(x0, z0, 1 / (x1 - x0), 1 / (z1 - z0)); run(lakeBake, lakeT);
+  }
+  U.tSky.value = held.s; U.tLake.value = held.l; U.tAir.value = held.a; skyOld = lakeOld = false;
+}
+
+// ---- camera ----
+const camera = new THREE.PerspectiveCamera(34, 1, .05, 9000), controls = new THREE.OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true; controls.minDistance = .5; controls.maxDistance = 16; controls.maxPolarAngle = 1.55; controls.enablePan = true;
+const VIEWS = {
+  ridge: ['Ridge', V(1.35, .92, 6.6), V(-.05, .62, 0)], slab: ['Inside a slab', V(-.55, .95, 2.35), V(-.12, .86, 0)], bubbles: ['Bubbles', V(-.35, .95, 4.35), V(-.1, -.2, 3.05)],
+  low: ['Low on the lake', V(-2.6, .24, 4.3), V(.25, .55, -.2)], rubble: ['Rubble', V(1.15, .42, 2.15), V(.55, .16, .75)], away: ['Sun behind', V(-2.6, 1.15, -5.4), V(0, .6, 0)] };
+const setView = (k) => { const [, p, t] = VIEWS[k], port = camera.aspect < 1 && k !== 'slab' && k !== 'rubble' && k !== 'bubbles'; camera.position.copy(p).sub(t).multiplyScalar(port ? 1.35 : 1).add(t); controls.target.copy(t);
+  if (!$('panel').hidden && innerWidth > 900) { const side = V(1, 0, 0).applyQuaternion(camera.quaternion.setFromRotationMatrix(new THREE.Matrix4().lookAt(camera.position, t, camera.up))).multiplyScalar(camera.position.distanceTo(t) * .085); camera.position.add(side); controls.target.add(side); } // the subject sits clear of the panel
+  controls.update(); controls.enableDamping = true; wake(); };
+
+
+// ---- drawing on demand. At most 60 pictures a second while something moves, one finer picture when it stops, then nothing ----
+let raf = 0, last = 0, touched = 0, settled = false, held = false, quality = 1, avg = 16, ratio = 0, draws = 0;
+const was = V(0, 0, 0);
+function wake() { touched = performance.now(); settled = false; if (!raf && !headless) raf = requestAnimationFrame(tick); }
+function setRatio(r) { r = Math.round(r * 100) / 100; if (r === ratio) return; ratio = r; renderer.setPixelRatio(r); renderer.setSize(innerWidth, innerHeight, false); }
+const base = () => Math.min(devicePixelRatio, 1.5) * S.res;
+function draw() {
+  if (skyOld || lakeOld) bake();
+  U.uPx.value = 2 * Math.tan(camera.fov * Math.PI / 360) / renderer.domElement.height; U.uCount.value = count; U.uSlabs.value = slabs; renderer.render(scene, camera); draws++;
+  $('meter').textContent = `${renderer.domElement.width} x ${renderer.domElement.height}, ${settled ? 'resting' : 'moving'}`;
+}
+// The glide after a drag runs on time, not frames, and ends once it is too slow to see.
+function glide(dt) {
+  controls.dampingFactor = 1 - Math.pow(.90, dt / 16.7); was.copy(camera.position); controls.update();
+  if (camera.position.y < .07) { camera.position.y = .07; camera.lookAt(controls.target); } // never under the ice
+  if (!held && was.distanceTo(camera.position) < .002 * controls.getDistance()) controls.enableDamping = false;
+}
+function tick(now) {
+  raf = 0; const dt = now - last; if (dt < 15) { raf = requestAnimationFrame(tick); return; }
+  last = now; const at = touched; glide(Math.min(dt, 100));
+  if (controls.enableDamping && !held || performance.now() - at < 160) { // moving: hold the pace by resolution
+    if (dt < 300) { avg += (dt - avg) * .15; if (avg > 24) { quality = Math.max(.5, quality - .03); } else if (avg < 18.5) quality = Math.min(1, quality + .01); }
+    settled = false; setRatio(base() * Math.round(quality * 8) / 8); draw(); if (!raf) raf = requestAnimationFrame(tick);
+  } else if (!settled) { if (raf) { cancelAnimationFrame(raf); raf = 0; } settled = true; setRatio(Math.max(base(), Math.min(base() * 1.5, Math.sqrt(4.5e6 / (innerWidth * innerHeight))))); draw(); }
+}
+controls.addEventListener('change', wake); controls.addEventListener('start', () => { held = true; controls.enableDamping = true; }); controls.addEventListener('end', () => { held = false; controls.enableDamping = true; wake(); });
+function resize() { camera.aspect = innerWidth / innerHeight; camera.fov = camera.aspect < 1 ? 46 : 34; camera.updateProjectionMatrix(); ratio = 0; wake(); }
+
+let look = 'Low sun';
+function apply() {
+  const L = LIGHTS[look]; U.uSun.value.copy(sunAt(S.sun, S.high)); for (const [k, v] of [['uSunCol', L.sun], ['uAmb', L.amb], ['uHor', L.hor], ['uZen', L.zen], ['uWarm', L.warm], ['uBelt', L.belt]]) U[k].value.copy(v);
+  U.uAurora.value = L.aurora; U.uCloud.value = L.cloud; U.uClarity.value = S.clarity; U.uCracks.value = S.cracks; U.uBubbles.value = S.bubbles; U.uFrost.value = S.frost; U.uSnow.value = S.snow; U.uDisp.value = S.disp; U.uWave.value = S.wave; U.uEv.value = S.ev; wake();
+}
+
+// ---- controls on the page ----
+const inputs = {}, BAKES = { sun: 3, high: 3, clarity: 2 }; // which sliders make a bake stale: 1 the sky, 2 the lake
+const stale = (b) => { if (b & 1) skyOld = true; if (b & 2) lakeOld = true; };
+function setLook(k) { look = k; S.sun = LIGHTS[k].az; S.high = LIGHTS[k].el; S.ev = LIGHTS[k].ev; for (const i of ['sun', 'high', 'ev']) inputs[i].value = S[i]; for (const b of $('lights').children) b.setAttribute('aria-pressed', b.textContent === k); stale(3); apply(); }
+for (const k in SLIDERS) { const [name, lo, hi, v] = SLIDERS[k], l = document.createElement('label'), i = document.createElement('input'); l.append(name); Object.assign(i, { type: 'range', id: 's-' + k, min: lo, max: hi, step: (hi - lo) / 200, value: v }); i.oninput = () => { S[k] = +i.value; stale(BAKES[k] || 0); apply(); }; l.append(i); $('sliders').append(l); inputs[k] = i; }
+for (const k in LIGHTS) { const b = document.createElement('button'); b.textContent = k; b.onclick = () => setLook(k); $('lights').append(b); }
+for (const k in VIEWS) { const b = document.createElement('button'); b.textContent = VIEWS[k][0]; b.onclick = () => setView(k); $('views').append(b); }
+const open = (on) => { $('panel').hidden = !on; $('toggle').setAttribute('aria-expanded', on); };
+$('toggle').onclick = () => open($('panel').hidden); open(innerWidth > 900);
+let seed = 11;
+$('reset').onclick = () => { for (const k in SLIDERS) { S[k] = SLIDERS[k][3]; inputs[k].value = S[k]; } seed = 11; buildIce(seed); setLook('Low sun'); setView('ridge'); };
+$('copy').onclick = async () => { let ok = true; try { await navigator.clipboard.writeText(text('ice', 'piece', 'lake', 'skyParts', 'back', 'bakeSky', 'bakeLake')); } catch (e) { ok = false; } $('copy').textContent = ok ? 'Copied' : 'Copy was blocked'; setTimeout(() => { $('copy').textContent = 'Copy the GLSL'; }, 1800); };
+$('reseed').onclick = () => { seed++; buildIce(seed); stale(2); wake(); };
+
+// ---- start: compile without freezing the page where the browser allows it, then draw ----
+buildIce(seed); addEventListener('resize', resize); setLook('Low sun'); resize(); setView('ridge'); if (raf) { cancelAnimationFrame(raf); raf = 0; }
+function shoot(view, lk) { if (lk) setLook(lk); open(innerWidth > 900); resize(); setView(view); settled = true; setRatio(window.SHOT_RATIO || 1); draw(); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4)); }
+window.MOCKUP_SCENE = scene;
+window.MOCKUP_SHOTS = { ridge: () => shoot('ridge', 'Low sun'), slab: () => shoot('slab', 'Low sun'), bubbles: () => shoot('bubbles', 'Low sun'), low: () => shoot('low', 'Low sun'), rubble: () => shoot('rubble', 'Low sun'), away: () => shoot('away', 'Low sun'),
+  noon: () => shoot('ridge', 'Noon'), blue_hour: () => shoot('ridge', 'Blue hour'), aurora: () => shoot('low', 'Aurora') };
+window.ICE = { S, apply, stale, shoot, camera, controls, VIEWS, draw, gl, stats: () => ({ draws, raf, quality, settled }) };
+renderer.compile(scene, camera);
+const ext = gl.getExtension('KHR_parallel_shader_compile'), progs = [pieceM, lakeM, backM].map((m) => renderer.properties.get(m).currentProgram);
+(function wait() {
+  if (ext && progs.some((p) => p && !gl.getProgramParameter(p.program, ext.COMPLETION_STATUS_KHR))) return setTimeout(wait, 50);
+  setTimeout(() => { setRatio(headless ? 1 : base()); draw(); $('wait').hidden = true; window.MOCKUP_READY = true; wake(); }, 30);
+})();
+})();
+</script>
+</body>
+</html>
