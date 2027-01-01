@@ -57,6 +57,16 @@ Milliseconds for one picture at 960 x 540, both versions in the same test on a 4
 
 A still view took v1 384 of those. It takes v2 one, at up to 1.5 times the resolution each way.
 
+## D4a. Black lines (v3)
+
+The owner, 2027-01-01, with a picture from the "Sun behind" view: "some weird black lines". Straight away from the sun, rounding
+put a value just below 0, and raising that to a power is undefined in GLSL: a real GPU answers with a black pixel. The baked sky
+kept it, so every reflection and refraction of that spot went black too. Every such value is now clamped first, in one
+function (`sunSide`), and squares are multiplied out.
+
+Checked by making the software renderer strict (undefined results become bad pixels, and unit vectors come out slightly long
+or short): v2 then shows the black pixels, and v3 shows none in 9 view and light pairs and a 24-stop orbit.
+
 ## D5. What is proven
 
 - Checked headless on a software renderer: every view and light, desktop and phone sizes, the controls, and that no picture

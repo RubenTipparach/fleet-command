@@ -81,14 +81,18 @@ vec3 cellRnd(ivec3 c) { return vec3(pcg(uvec3(c + 32768))) / 4294967295.; }
 
 vec4 nz(vec3 p) { return textureLod(tNoise, p * .125, 0.); }
 float sat(float x) { return clamp(x, 0., 1.); }
+// pow() of a number below zero is undefined, and a GPU may answer with a black pixel. Rounding puts a dot product of two unit
+// vectors just outside -1 to 1, so every one is clamped before pow(), and squares are multiplied out.
+float sq(float x) { return x * x; }
+float sunSide(vec3 d) { return sat(.5 + .5 * dot(normalize(d.xz + 1e-5), normalize(uSun.xz))); } // 1 toward the sun, 0 away from it
 vec3 sig() { return SIGMA / uClarity; }
 
 // ---- sky: read from the bake. Its rows crowd toward the horizon, where the mountains are ----
-vec2 panoUv(vec3 d) { return vec2(atan(d.z, d.x) / (2. * PI), sqrt(asin(clamp(d.y, 0., 1.)) / (PI * .5))); }
+vec2 panoUv(vec3 d) { return vec2(atan(d.z, abs(d.x) + abs(d.z) < 1e-6 ? 1. : d.x) / (2. * PI), sqrt(asin(clamp(d.y, 0., 1.)) / (PI * .5))); }
 vec3 sky(vec3 d) { return textureLod(tSky, panoUv(d), 0.).rgb; }
 vec3 hazeCol(vec3 d) {
-  float az = .5 + .5 * dot(normalize(d.xz + 1e-5), normalize(uSun.xz));
-  return mix(uHor, uWarm * .42, pow(az, 4.) * .7) + uWarm * pow(az, 12.) * .25 + uBelt * pow(1. - az, 2.) * .35;
+  float az = sunSide(d);
+  return mix(uHor, uWarm * .42, pow(az, 4.) * .7) + uWarm * pow(az, 12.) * .25 + uBelt * sq(1. - az) * .35;
 }
 // The sun's disc with a little glare round it: what a mirror or a clean facet throws back.
 float sunLobe(vec3 d) { float m = dot(d, uSun) - 1.; return exp(m / 1.2e-4) * 18. + exp(m / 9e-4) * 2.2 + exp(m / 9e-3) * .10; }
@@ -216,7 +220,7 @@ vec3 media(int id, vec3 p, vec3 d, float len, int b, vec3 sunO, out vec3 T) {
     l = q + qd * t; vec4 w = nz(l * 6.3 + r * 5.), w2 = nz(l * 21. + r * 5.);
     float ring = length(l - ctr) / R, mask = smoothstep(1., .72, ring + .22 * w.x + .08 * w2.x) * uCracks; if (mask < .004) continue;
     float rib = .5 + .5 * sin(ring * 46. + w.x * 7.); // ribs that spread from where it broke
-    vec3 cn = normalize(h + .13 * w.yzw + .06 * w2.yzw + .05 * rib); float gz = 1. - abs(dot(cn, qd)), a = sat(mask * mix(.05 + .22 * rib * rib * sat(w.x + .5), .95, gz * gz * gz) + mask * smoothstep(.10, .0, abs(ring + .22 * w.x + .10 * w2.x - .86)) * .55);
+    vec3 cn = normalize(h + .13 * w.yzw + .06 * w2.yzw + .05 * rib); float gz = sat(1. - abs(dot(cn, qd))), a = sat(mask * mix(.05 + .22 * rib * rib * sat(w.x + .5), .95, gz * gz * gz) + mask * smoothstep(.10, .0, abs(ring + .22 * w.x + .10 * w2.x - .86)) * .55);
     vec3 wn = ax.xyz * cn.x + ay.xyz * cn.y + az.xyz * cn.z, rf = reflect(d, wn); float rs = sat(dot(rf, uSun));
     vec3 film = mix(vec3(1), .55 + .75 * cos(6.283 * ((1.1 + 2.2 * (w.x + .5) * (1. - ring)) * abs(dot(cn, qd)) * 1.6 + vec3(0, .33, .67))), .34 * smoothstep(.9, .3, ring));
     vec3 li = mix(uHor * .55 + uAmb * .15, mix(uHor, uZen, .5) + uAmb * .25, sat(rf.y * .5 + .5)) + uWarm * pow(rs, 6.) * .8 + uSunCol * sunO * (.085 + 1.6 * pow(rs, 50.));
@@ -254,7 +258,7 @@ void main() {
     vec4 fa = nz(pos * 4.3), fb = nz(pos * 15.); float cv = sat(max(smoothstep(.56, .74, nF.y - .14 + .62 * fa.x + .30 * fb.x) * sat(uSnow * 1.8), (e2 * .5 + smoothstep(.2, .9, fa.x + .5 * fb.x) * .5) * uFrost));
     L += T * cv * (uAmb * .55 + uSunCol * sunO * (.05 + .30 * sat(dot(nF, uSun)))); T *= 1. - cv;
     float R = fres(sat(dot(d, n2)), IOR);
-    if (R < 1.) {
+    if (R < .9999) { // at the very edge of total reflection, refract() may return no direction at all
       vec3 w = world(pos, refract(d, -n2, IOR), id, open);
       if (open) for (int c = 0; c < 3; c++) { vec3 q = refract(d, -n2, IOR + (float(c) - 1.) * .016 * uDisp); w[c] += q == vec3(0) ? 0. : uSunCol[c] * sunLobe(q); } // each colour bends a little differently
       L += T * (1. - R) * w;
@@ -302,7 +306,7 @@ vec3 lakeBody(vec3 p, vec3 d, vec3 light, float px) {
     if (t < 0. || t > len || abs(res) > .05) continue;
     float dep = -x.y, ext = big ? 1. : smoothstep(1.9 * r2.z + .7, 1.3 * r2.z + .3, abs(u)), reach = (big ? .72 : .36) * (.45 + .75 * sat(nz(vec3(u * .8, r.z * 8., 6.)).x + .5)); if (ext < .01 || dep > reach + .12) continue;
     float tex = nz(vec3(u * 3.1, dep * 7., r.z * 9.)).x + .6 * nz(vec3(u * 13., dep * 4., r.z * 9.)).x, mask = ext * smoothstep(reach, reach * .35, dep + .10 * tex) * sat(.42 + .55 * tex);
-    vec3 cn = normalize(vec3(nr.x, lean, nr.y) + .25 * nz(vec3(u * 5., dep * 5., r.z * 7.)).yzw); float a = sat(mask * mix(.34, .95, pow(1. - abs(dot(d, cn)), 2.)) * uCracks);
+    vec3 cn = normalize(vec3(nr.x, lean, nr.y) + .25 * nz(vec3(u * 5., dep * 5., r.z * 7.)).yzw); float a = sat(mask * mix(.34, .95, sq(1. - abs(dot(d, cn)))) * uCracks);
     col += T * a * lit * exp(-s * (t + dep) * .75) * vec3(.78, .95, 1.) * (.62 + .6 * sat(tex)); T *= 1. - a;
   }
   vec3 body = vec3(.008, .070, .100) * (1. + .5 * nz(vec3(p.xz * .5 + d.xz * .5, 2.)).x); // the ice itself, faintly milky, over black water
@@ -329,9 +333,9 @@ void main() {
 // Clouds, aurora and glow: smooth, so they are baked. The mountains are baked for reflections, and drawn live and sharp behind everything.
 uniform float uAurora, uCloud;
 vec3 air(vec3 d) {
-  vec2 h = normalize(d.xz + 1e-5); float y = max(d.y, 0.), mu = dot(d, uSun), az = .5 + .5 * dot(h, normalize(uSun.xz));
+  float y = max(d.y, 0.), mu = dot(d, uSun), az = sunSide(d);
   vec3 c = mix(mix(uHor, uWarm * .42, pow(az, 4.) * .7), uZen, 1. - exp(-y * 4.6));
-  c += uWarm * (pow(az, 12.) * exp(-y * 9.) * .25 + pow(max(mu, 0.), 14.) * .16 + pow(max(mu, 0.), 110.) * .8) + uBelt * pow(1. - az, 2.) * exp(-pow((y - .13) / .1, 2.));
+  c += uWarm * (pow(az, 12.) * exp(-y * 9.) * .25 + pow(max(mu, 0.), 14.) * .16 + pow(max(mu, 0.), 110.) * .8) + uBelt * sq(1. - az) * exp(-sq((y - .13) / .1));
   c += uSunCol * (exp((mu - 1.) / 1.6e-3) * .40 + exp((mu - 1.) / 1.2e-2) * .035); // the glare round the sun, painted here so no bloom pass is needed
   vec2 q = d.xz / (y + .16); float cl = nz(vec3(q.x * .7 + q.y * .3, 2.3, q.y * 2.1)).x + .5 * nz(vec3(q.x * 1.9, 5.1, q.y * 5.3 + q.x)).x + .25 * nz(vec3(q.x * 4.1, 1.1, q.y * 11.)).x; // thin cloud, drawn out by the wind
   cl = smoothstep(.05, .95, cl) * smoothstep(.02, .22, y) * uCloud; c = mix(c, uAmb * .9 + uWarm * (.25 + 1.6 * pow(max(mu, 0.), 5.)), cl * .7);
@@ -369,7 +373,7 @@ in vec2 vUv; out vec4 outColor;
 void main() {
   vec3 p = vec3(uLakeBox.x + vUv.x / uLakeBox.z, .003, uLakeBox.y + vUv.y / uLakeBox.w), T = vec3(0); vec3 sx = normalize(cross(uSun, vec3(0, 1, 0))), sy = cross(sx, uSun); float near = 9.;
   for (int k = 0; k < 4; k++) { float a = float(k) * 1.5708 + .6; T += .25 * sunThrough(p, normalize(uSun + (sx * cos(a) + sy * sin(a)) * .009), -1, uCount); }
-  for (int i = 0; i < uCount; i++) { vec3 o = p - uBall[i].xyz; if (dot(o, o) > pow(uBall[i].w + .6, 2.)) continue;
+  for (int i = 0; i < uCount; i++) { vec3 o = p - uBall[i].xyz; if (dot(o, o) > sq(uBall[i].w + .6)) continue;
     vec4 c = row(i, 0); o = p - c.xyz; float m = -9.; for (int j = 0; j < int(c.w); j++) { vec4 P = row(i, 4 + j); m = max(m, dot(P.xyz, o) - P.w); } near = min(near, m); }
   outColor = vec4(T, near);
 }

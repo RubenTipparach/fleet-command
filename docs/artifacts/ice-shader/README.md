@@ -8,3 +8,4 @@
 - Version 1, 2027-01-01, version id `1798784594-51cb`, cloud session.
 - Version 2, 2027-01-01, version id `1798786153-66d5`, cloud session: one pass, no post effects, two bakes, drawn only when
   something moves (owner: "can you make it more efficent without the overkill of post fx").
+- Version 3, 2027-01-01, version id `1798795005-0b7f`, cloud session: the black lines fixed (owner: "some weird black lines").
