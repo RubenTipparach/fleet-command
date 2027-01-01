@@ -11,7 +11,7 @@ every part of the look on a slider, before anyone decides where ice belongs in t
 - **Mockup 42, Ice shader** (`docs/mockups/ice-shader.html`): a ridge of broken lake ice, slabs up to about 2 m tall, on a
   frozen lake below snow mountains. One fragment shader traces it.
 - **Four lights**: low sun, noon, blue hour and aurora. **Six views**, and a free orbit.
-- **Sliders**: clarity, cracks, bubbles, frost, snow, waves, rainbow, the sun's place, lens blur and exposure. "New ice"
+- **Sliders**: clarity, cracks, bubbles, frost, snow, waves, rainbow, the sun's place, exposure and resolution. "New ice"
   breaks a different ridge, and a button copies the shader's GLSL.
 
 ## Impact

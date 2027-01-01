@@ -17,10 +17,10 @@ Cracks and bubbles SHALL lie at real depths inside the ice, so they shift agains
 - **WHEN** the camera orbits above the lake in mockup 42
 - **THEN** the stacked bubbles slide over each other and the cracks show their depth
 
-### Requirement: The picture settles when the camera is still
+### Requirement: A still picture costs nothing
 
-The mockup SHALL keep refining a still picture to a fixed number of samples and then stop drawing new ones.
+The mockup SHALL draw only while something changes. It SHALL NOT run any post-processing pass.
 
 #### Scenario: Leaving the camera alone
-- **WHEN** nothing is moved until the sample count reaches its limit
-- **THEN** the page reports that it is finished and traces no more samples
+- **WHEN** the camera and the controls have stopped
+- **THEN** one last picture is drawn, and no more are drawn until something moves
